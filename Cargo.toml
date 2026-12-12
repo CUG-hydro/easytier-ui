@@ -1,6 +1,6 @@
 [package]
 name = "easytier-ui"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 # tests/ contains unit-test modules, not standalone integration tests.
 autotests = false
@@ -47,19 +47,19 @@ ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tempfile = "3"
-toml = { version = "0.9", default-features = false, features = ["std", "serde", "display", "parse"] }
+toml = { version = "1.2.3", default-features = false, features = ["std", "serde", "display", "parse"] }
 ureq = { version = "3", optional = true, default-features = false, features = ["rustls", "json"] }
 url = { version = "2", optional = true }
 uuid = { version = "1", features = ["serde", "v4"] }
 zeroize = { version = "1", optional = true }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-time = { version = "0.3", optional = true, features = ["local-offset"] }
 eframe = { version = "0.38", optional = true, default-features = false, features = ["default_fonts", "glow"] }
-rfd = { version = "0.17", optional = true, default-features = false }
+rfd = { version = "0.18", optional = true, default-features = false }
+time = { version = "0.3", optional = true, features = ["local-offset"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", optional = true, features = [
+windows-sys = { version = "0.101", optional = true, features = [
     "Win32_Globalization",
     "Win32_Security",
     "Win32_Storage_FileSystem",

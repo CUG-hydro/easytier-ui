@@ -26,13 +26,17 @@ openssl verify -purpose sslserver -verify_hostname "$CLASSROOM_HOST" \
 CLASSROOM_TLS_CERT="$PWD/$next/fullchain.pem" CLASSROOM_TLS_KEY="$PWD/$next/privkey.pem" \
     ../bin/caddy validate --config Caddyfile --adapter caddyfile
 
+# Replace the symlink itself atomically; some mv -T implementations follow it.
+activate() {
+    ln -s "$1" "$next/link"
+    python3 -c 'import os, sys; os.replace(sys.argv[1], "tls")' "$next/link"
+}
+
 old=$(readlink tls || true)
-ln -s "$next" "$next/link"
-mv -Tf "$next/link" tls
+activate "$next"
 if ! systemctl --user restart easytier-classroom-https; then
     if [ -n "$old" ]; then
-        ln -s "$old" "$next/link"
-        mv -Tf "$next/link" tls
+        activate "$old"
         systemctl --user restart easytier-classroom-https || true
     else
         rm -f tls

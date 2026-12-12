@@ -10,6 +10,7 @@ use std::{
 };
 use ureq::{Agent, Error};
 use url::{Host, Url};
+use zeroize::Zeroizing;
 
 pub const CONFIG_FILE: &str = "classroom-api.txt";
 
@@ -50,6 +51,29 @@ impl Client {
             .build()
             .into();
         Ok(Self { base, http })
+    }
+
+    pub fn login(&self, number: &str, password: &str) -> io::Result<Zeroizing<String>> {
+        #[derive(serde::Deserialize)]
+        struct Session {
+            token: String,
+        }
+        let number = number.trim();
+        if number.is_empty() || password.is_empty() {
+            return Err(invalid("请输入工号和教师密码"));
+        }
+        let body = json!({"number": number, "password": password});
+        let session: Session = self.request("/teacher/login", None, Some(body))?;
+        let token = Zeroizing::new(session.token);
+        if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(invalid("课堂服务返回的登录信息无效"));
+        }
+        Ok(token)
+    }
+
+    pub fn logout(&self, token: &str) -> io::Result<()> {
+        let _: Value = self.request("/teacher/logout", Some(token), Some(json!({})))?;
+        Ok(())
     }
 
     pub fn list(&self, token: &str) -> io::Result<Vec<String>> {
@@ -223,9 +247,9 @@ fn checked_code(code: &str) -> io::Result<()> {
     Ok(())
 }
 
-fn teacher_auth(token: &str) -> io::Result<zeroize::Zeroizing<String>> {
+fn teacher_auth(token: &str) -> io::Result<Zeroizing<String>> {
     if token.len() < 32 || !token.bytes().all(|b| b.is_ascii_alphanumeric()) {
-        return Err(invalid("请输入教师令牌"));
+        return Err(invalid("请先登录教师账号"));
     }
     Ok(format!("Bearer {token}").into())
 }
@@ -233,7 +257,17 @@ fn teacher_auth(token: &str) -> io::Result<zeroize::Zeroizing<String>> {
 fn service_error(path: &str, error: Error) -> io::Error {
     io::Error::other(match error {
         Error::StatusCode(403) if path == "/join" => "请输入正确的课程密码",
-        Error::StatusCode(401 | 403) => "教师令牌无效",
+        Error::StatusCode(401) => {
+            let message = if path == "/teacher/login" {
+                "工号或教师密码错误，请联系管理员确认账号已启用"
+            } else {
+                "教师登录已失效，请重新登录"
+            };
+            return io::Error::new(io::ErrorKind::PermissionDenied, message);
+        }
+        Error::StatusCode(403) => "无权管理该课程",
+        Error::StatusCode(429) => "登录请求过多，请稍后再试",
+        Error::StatusCode(404 | 503) if path == "/teacher/login" => "服务器尚未启用教师密码登录",
         Error::StatusCode(404) => "课程不存在或已结束",
 
         Error::StatusCode(503) => "EasyTier Web 网关未启用 TCP 转发",

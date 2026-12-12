@@ -1,3 +1,4 @@
 *lock*
 /dist/
 /classroom-passwords.db*
+__pycache__/

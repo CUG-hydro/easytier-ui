@@ -259,9 +259,12 @@ fn desktop_unlocks_admin_once_per_launch() {
     assert!(text_bounds(&output, "连接设置").is_none());
     assert!(text_bounds(&output, "设置").is_none());
     assert!(desktop.app.selected.is_none());
+    assert!(text_bounds(&output, "● 仅限本机").is_some());
     type_password(&mut desktop, &context, &output, "输入密码", password);
-    type_password(&mut desktop, &context, &output, "再输入一次", password);
-    click(&mut desktop, &context, &output, "设置并登录");
+    press_enter(&mut desktop, &context);
+    assert!(matches!(desktop.page, Page::Locked(_)));
+    render_desktop(&mut desktop, &context, vec![egui::Event::Text(password.into())]);
+    press_enter(&mut desktop, &context);
     assert!(matches!(desktop.page, Page::Admin));
     assert_eq!(desktop.app.selected.as_ref().unwrap().0, profile);
 
@@ -318,45 +321,197 @@ fn settings_choose_the_next_start_page_without_bypassing_admin_login() {
     assert!(matches!(desktop_with_record(&record, &profile).page, Page::Classroom));
 }
 
-#[test]
-fn teacher_creates_a_password_protected_course_from_the_form() {
-    use serde_json::json;
-    use std::{thread, time::Instant};
+fn wait_for_classroom(desktop: &mut Desktop, context: &egui::Context) -> FullOutput {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while desktop.classroom.active() {
+        render_desktop(desktop, context, vec![]);
+        assert!(std::time::Instant::now() < deadline, "classroom request timed out");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    render_desktop(desktop, context, vec![])
+}
 
-    let dir = tempfile::tempdir().unwrap();
-    let profile = dir.path().join("network.toml");
-    let (address, broker) = classroom_broker(
-        "/courses/protected",
-        Some(concat!("Bearer ", "0123456789abcdef0123456789abcdef")),
-        json!({"password": COURSE_PASSWORD}),
-        json!({"code": COURSE_CODE}),
-    );
-    fs::write(dir.path().join(easytier_ui::classroom::api::CONFIG_FILE), address).unwrap();
-    let mut desktop = desktop_with_record(&dir.path().join("login"), &profile);
+fn teacher_form(root: &std::path::Path, address: &str) -> (Desktop, egui::Context) {
+    fs::write(root.join(easytier_ui::classroom::api::CONFIG_FILE), address).unwrap();
+    let desktop = desktop_with_record(&root.join("login"), &root.join("network.toml"));
     let context = egui::Context::default();
     theme::install(&context);
+    (desktop, context)
+}
+
+fn submit_teacher_login(desktop: &mut Desktop, context: &egui::Context) {
+    let initial = render_desktop(desktop, context, vec![]);
+    click(desktop, context, &initial, "教师");
+    let form = render_desktop(desktop, context, vec![]);
+    for label in ["教师令牌", "课程密码", "创建课程", "查询课程"] {
+        assert!(text_bounds(&form, label).is_none());
+    }
+    type_password(desktop, context, &form, "输入工号", "T001");
+    type_password(desktop, context, &form, "输入教师密码", "teacher-pass");
+    click(desktop, context, &form, "登录");
+    assert!(desktop.classroom.active());
+}
+
+#[test]
+fn pending_teacher_login_blocks_role_changes_and_rejection_keeps_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (mut desktop, context) = teacher_form(dir.path(), &address);
+    submit_teacher_login(&mut desktop, &context);
+    for role in ["学生", "管理员"] {
+        let pending = render_desktop(&mut desktop, &context, vec![]);
+        click(&mut desktop, &context, &pending, role);
+    }
+    let (path, auth, body, ..) = login_exchange();
+    let broker =
+        std::thread::spawn(move || classroom_reply(&listener, (path, auth, body, 401, json!({}))));
+    let login = wait_for_classroom(&mut desktop, &context);
+    assert!(text_bounds(&login, "输入教师密码").is_some());
+    assert!(text_bounds(&login, "创建课程").is_none());
+    assert!(text_bounds(&login, "工号或教师密码错误，请联系管理员确认账号已启用").is_some());
+    broker.join().unwrap();
+}
+
+#[test]
+fn teacher_creates_a_password_protected_course_from_the_form() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, broker) = classroom_broker(vec![
+        login_exchange(),
+        ("GET /courses", AUTH, Value::Null, 200, json!({"courses": []})),
+        (
+            "POST /courses/protected",
+            AUTH,
+            json!({"password": COURSE_PASSWORD}),
+            200,
+            json!({"code": COURSE_CODE}),
+        ),
+        ("POST /teacher/logout", AUTH, json!({}), 200, json!({})),
+    ]);
+    let (mut desktop, context) = teacher_form(dir.path(), &address);
+    submit_teacher_login(&mut desktop, &context);
+    let form = wait_for_classroom(&mut desktop, &context);
+    for label in ["工号：T001", "退出登录", "创建课程", "查询课程", "暂无课程"] {
+        let (rect, clip) = text_bounds(&form, label).unwrap_or_else(|| panic!("missing {label}"));
+        assert!(clip.contains_rect(rect), "clipped {label}: {rect:?}");
+    }
+    assert!(text_bounds(&form, "教师密码").is_none());
+    type_password(&mut desktop, &context, &form, "可选，至少 8 个字符", COURSE_PASSWORD);
+    click(&mut desktop, &context, &form, "创建课程");
+    let courses = wait_for_classroom(&mut desktop, &context);
+    assert!(text_bounds(&courses, COURSE_CODE).is_some());
+    click(&mut desktop, &context, &courses, "退出登录");
+    assert!(desktop.classroom.active());
+    let login = wait_for_classroom(&mut desktop, &context);
+    assert!(text_bounds(&login, "输入教师密码").is_some());
+    assert!(text_bounds(&login, COURSE_CODE).is_none());
+    assert!(text_bounds(&login, "创建课程").is_none());
+    broker.join().unwrap();
+}
+
+fn press_enter(desktop: &mut Desktop, context: &egui::Context) {
+    let enter = |pressed| egui::Event::Key {
+        key: egui::Key::Enter,
+        physical_key: None,
+        pressed,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    render_desktop(desktop, context, vec![enter(true), enter(false)]);
+}
+
+#[test]
+fn student_submits_course_code_with_enter_and_can_retry_with_a_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, broker) = classroom_broker(vec![(
+        "POST /join",
+        None,
+        json!({"code": COURSE_CODE, "password": ""}),
+        403,
+        json!({}),
+    )]);
+    let (mut desktop, context) = teacher_form(dir.path(), &address);
+    let form = render_desktop(&mut desktop, &context, vec![]);
+    type_password(&mut desktop, &context, &form, "输入课程号", COURSE_CODE);
+    press_enter(&mut desktop, &context);
+    let retry = wait_for_classroom(&mut desktop, &context);
+    assert!(text_bounds(&retry, COURSE_CODE).is_some());
+    let (error, clip) = text_bounds(&retry, "请输入正确的课程密码").unwrap();
+    assert!(clip.contains_rect(error), "clipped: {error:?}");
+    broker.join().unwrap();
+}
+
+#[test]
+fn teacher_can_log_in_by_keyboard_copy_a_code_and_cancel_or_confirm_closure() {
+    let dir = tempfile::tempdir().unwrap();
+    let (address, broker) = classroom_broker(vec![
+        login_exchange(),
+        ("GET /courses", AUTH, Value::Null, 200, json!({"courses": [COURSE_CODE]})),
+        ("POST /close", AUTH, json!({"code": COURSE_CODE}), 200, json!({})),
+    ]);
+    let (mut desktop, context) = teacher_form(dir.path(), &address);
     let initial = render_desktop(&mut desktop, &context, vec![]);
     click(&mut desktop, &context, &initial, "教师");
     let form = render_desktop(&mut desktop, &context, vec![]);
-    type_password(
-        &mut desktop,
-        &context,
-        &form,
-        "输入教师令牌",
-        "0123456789abcdef0123456789abcdef",
-    );
-    type_password(&mut desktop, &context, &form, "可选，至少 8 个字符", COURSE_PASSWORD);
-    click(&mut desktop, &context, &form, "创建课程");
-    let deadline = Instant::now() + Duration::from_secs(3);
-    loop {
-        let output = render_desktop(&mut desktop, &context, vec![]);
-        if text_bounds(&output, COURSE_CODE).is_some() {
-            break;
-        }
-        assert!(Instant::now() < deadline, "course was not created from the form");
-        thread::sleep(Duration::from_millis(10));
+    type_password(&mut desktop, &context, &form, "输入工号", "T001");
+    press_enter(&mut desktop, &context);
+    assert!(!desktop.classroom.active());
+    render_desktop(&mut desktop, &context, vec![egui::Event::Text("teacher-pass".into())]);
+    press_enter(&mut desktop, &context);
+    let courses = wait_for_classroom(&mut desktop, &context);
+    let (button, clip) = text_bounds(&courses, "复制课程号").unwrap();
+    assert!(clip.contains_rect(button));
+    let copy = render_desktop(&mut desktop, &context, click_events(button.center()));
+    assert!(copy.platform_output.commands.iter().any(|command| {
+        matches!(command, egui::OutputCommand::CopyText(code) if code == COURSE_CODE)
+    }));
+    let copied = render_desktop(&mut desktop, &context, vec![]);
+    assert!(text_bounds(&copied, "已复制").is_some());
+
+    for decision in ["取消", "确认结束"] {
+        let courses = render_desktop(&mut desktop, &context, vec![]);
+        assert!(text_bounds(&courses, COURSE_CODE).is_some());
+        click(&mut desktop, &context, &courses, "结束课程");
+        let dialog = render_desktop(&mut desktop, &context, vec![]);
+        assert!(text_bounds(&dialog, "结束这门课程？").is_some());
+        assert!(!desktop.classroom.active());
+        click(&mut desktop, &context, &dialog, decision);
+        assert_eq!(desktop.classroom.active(), decision == "确认结束");
     }
+    let empty = wait_for_classroom(&mut desktop, &context);
+    assert!(text_bounds(&empty, "暂无课程").is_some());
     broker.join().unwrap();
+}
+
+#[test]
+fn teacher_session_ends_on_expiry_or_switching_roles() {
+    for target in ["查询课程", "学生", "管理员"] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut exchanges = vec![
+            login_exchange(),
+            ("GET /courses", AUTH, Value::Null, 200, json!({"courses": [COURSE_CODE]})),
+        ];
+        if target == "查询课程" {
+            exchanges.push(("GET /courses", AUTH, Value::Null, 401, json!({})));
+        }
+        let (address, broker) = classroom_broker(exchanges);
+        let (mut desktop, context) = teacher_form(dir.path(), &address);
+        submit_teacher_login(&mut desktop, &context);
+        let courses = wait_for_classroom(&mut desktop, &context);
+        assert!(text_bounds(&courses, COURSE_CODE).is_some());
+        click(&mut desktop, &context, &courses, target);
+        let page = wait_for_classroom(&mut desktop, &context);
+        match target {
+            "学生" => click(&mut desktop, &context, &page, "教师"),
+            "管理员" => click(&mut desktop, &context, &page, "上课"),
+            _ => assert!(text_bounds(&page, "教师登录已失效，请重新登录").is_some()),
+        }
+        let login = render_desktop(&mut desktop, &context, vec![]);
+        assert!(text_bounds(&login, "输入教师密码").is_some());
+        assert!(text_bounds(&login, "创建课程").is_none());
+        assert!(text_bounds(&login, COURSE_CODE).is_none());
+        broker.join().unwrap();
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -367,17 +522,18 @@ fn student_joins_sees_teacher_and_leaves_without_an_admin_login() {
     let dir = tempfile::tempdir().unwrap();
     let profile = dir.path().join("network.toml");
     let record = dir.path().join("login");
-    let (address, broker) = classroom_broker(
-        "/join",
+    let (address, broker) = classroom_broker(vec![(
+        "POST /join",
         None,
-        serde_json::json!({"code": COURSE_CODE, "password": COURSE_PASSWORD}),
-        serde_json::json!({
+        json!({"code": COURSE_CODE, "password": COURSE_PASSWORD}),
+        200,
+        json!({
             "code": COURSE_CODE,
             "network": format!("etui-locked-class-{COURSE_CODE}"),
             "relay": "tcp://127.0.0.1:11010",
             "key": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
         }),
-    );
+    )]);
     fs::write(dir.path().join(easytier_ui::classroom::api::CONFIG_FILE), address).unwrap();
     fake_core(dir.path());
     // Exercise the roster against a live monitor, without creating a TUN or opening RustDesk.
@@ -396,9 +552,9 @@ fn student_joins_sees_teacher_and_leaves_without_an_admin_login() {
     let initial = render_desktop(&mut desktop, &context, vec![]);
     click(&mut desktop, &context, &initial, "教师");
     let teacher = render_desktop(&mut desktop, &context, vec![]);
-    assert!(text_bounds(&teacher, "创建课程").is_some());
-    assert!(text_bounds(&teacher, "查询课程").is_some());
-    assert!(text_bounds(&teacher, "教师令牌").is_some());
+    assert!(text_bounds(&teacher, "工号").is_some());
+    assert!(text_bounds(&teacher, "教师密码").is_some());
+    assert!(text_bounds(&teacher, "创建课程").is_none());
     click(&mut desktop, &context, &teacher, "学生");
     let form = render_desktop(&mut desktop, &context, vec![]);
     type_password(&mut desktop, &context, &form, "输入课程号", COURSE_CODE);
@@ -622,51 +778,69 @@ fn desktop_with_record(record: &std::path::Path, profile: &std::path::Path) -> D
 const COURSE_CODE: &str = "0123456789ab4def8123456789abcdef";
 const COURSE_PASSWORD: &str = "class-pass";
 
-fn classroom_broker(
-    path: &'static str,
-    authorization: Option<&'static str>,
-    body: serde_json::Value,
-    reply: serde_json::Value,
-) -> (String, std::thread::JoinHandle<()>) {
-    use std::{
-        io::{BufRead, BufReader, Read, Write},
-        net::TcpListener,
-    };
+const TEACHER_TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+const AUTH: Option<&str> = Some(TEACHER_TOKEN);
+type Exchange = (&'static str, Option<&'static str>, Value, u16, Value);
 
+fn login_exchange() -> Exchange {
+    (
+        "POST /teacher/login",
+        None,
+        json!({"number": "T001", "password": "teacher-pass"}),
+        200,
+        json!({"token": TEACHER_TOKEN}),
+    )
+}
+
+fn classroom_broker(exchanges: Vec<Exchange>) -> (String, std::thread::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = format!("http://{}", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        let mut request = BufReader::new(&mut stream);
-        let mut line = String::new();
-        request.read_line(&mut line).unwrap();
-        assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
-        let mut auth = None;
-        let mut length = 0;
-        loop {
-            line.clear();
-            request.read_line(&mut line).unwrap();
-            if line == "\r\n" {
-                break;
-            }
-            let (name, value) = line.split_once(':').unwrap();
-            if name.eq_ignore_ascii_case("authorization") {
-                auth = Some(value.trim().to_owned());
-            }
-            if name.eq_ignore_ascii_case("content-length") {
-                length = value.trim().parse().unwrap();
-            }
+        for exchange in exchanges {
+            classroom_reply(&listener, exchange);
         }
-        assert_eq!(auth.as_deref(), authorization);
-        let mut bytes = vec![0; length];
-        request.read_exact(&mut bytes).unwrap();
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(), body);
-        let reply = reply.to_string();
-        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{reply}", reply.len())
-            .unwrap();
     });
     (address, worker)
+}
+
+fn classroom_reply(listener: &TcpListener, (path, token, body, status, reply): Exchange) {
+    use std::io::{BufRead, BufReader, Read, Write};
+
+    let (mut stream, _) = listener.accept().unwrap();
+    stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+    let mut request = BufReader::new(&mut stream);
+    let mut line = String::new();
+    request.read_line(&mut line).unwrap();
+    assert_eq!(line, format!("{path} HTTP/1.1\r\n"));
+    let mut auth = None;
+    let mut length = 0;
+    loop {
+        line.clear();
+        request.read_line(&mut line).unwrap();
+        if line == "\r\n" {
+            break;
+        }
+        let (name, value) = line.split_once(':').unwrap();
+        if name.eq_ignore_ascii_case("authorization") {
+            auth = Some(value.trim().to_owned());
+        }
+        if name.eq_ignore_ascii_case("content-length") {
+            length = value.trim().parse().unwrap();
+        }
+    }
+    assert_eq!(auth, token.map(|token| format!("Bearer {token}")));
+    let mut bytes = vec![0; length];
+    request.read_exact(&mut bytes).unwrap();
+    let received =
+        if bytes.is_empty() { Value::Null } else { serde_json::from_slice(&bytes).unwrap() };
+    assert_eq!(received, body);
+    let reply = reply.to_string();
+    write!(
+        stream,
+        "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{reply}",
+        reply.len()
+    )
+    .unwrap();
 }
 
 #[cfg(target_os = "macos")]

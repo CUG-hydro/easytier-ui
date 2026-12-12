@@ -16,6 +16,7 @@ pub(super) struct Panel {
     config: PathBuf,
     form: Form,
     session: Option<Session>,
+    confirm_close: Option<String>,
     pending: Option<mpsc::Receiver<io::Result<Reply>>>,
     error: Option<String>,
 }
@@ -24,6 +25,8 @@ pub(super) struct Panel {
 struct Form {
     teacher: bool,
     course: String,
+    number: String,
+    teacher_password: Zeroizing<String>,
     token: Zeroizing<String>,
     password: Zeroizing<String>,
     courses: Option<Vec<String>>,
@@ -38,6 +41,8 @@ struct Session {
 }
 
 enum Action {
+    Login(String, Zeroizing<String>),
+    Logout,
     List,
     Create(Zeroizing<String>),
     Teach(String),
@@ -46,6 +51,8 @@ enum Action {
 }
 
 enum Reply {
+    LoggedIn(Zeroizing<String>),
+    LoggedOut,
     List(Vec<String>),
     Created(String),
     Access(Access, bool),
@@ -55,6 +62,11 @@ enum Reply {
 impl Action {
     fn run(self, client: Client, token: &str) -> io::Result<Reply> {
         Ok(match self {
+            Self::Login(number, password) => Reply::LoggedIn(client.login(&number, &password)?),
+            Self::Logout => {
+                client.logout(token)?;
+                Reply::LoggedOut
+            }
             Self::List => Reply::List(client.list(token)?),
             Self::Create(password) => Reply::Created(client.create(token, &password)?),
             Self::Teach(code) => Reply::Access(client.teach(&code, token)?, true),
@@ -69,7 +81,14 @@ impl Action {
 
 impl Panel {
     pub(super) fn new(config: PathBuf) -> Self {
-        Self { config, form: Form::default(), session: None, pending: None, error: None }
+        Self {
+            config,
+            form: Form::default(),
+            session: None,
+            confirm_close: None,
+            pending: None,
+            error: None,
+        }
     }
 
     pub(super) fn active(&self) -> bool {
@@ -77,9 +96,13 @@ impl Panel {
     }
 
     pub(super) fn clear_token(&mut self) {
+        self.form.number.clear();
+        self.form.teacher_password.zeroize();
         self.form.token.zeroize();
         self.form.password.zeroize();
         self.form.courses = None;
+        self.confirm_close = None;
+        self.error = None;
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, connection: &mut Connection) {
@@ -87,7 +110,7 @@ impl Panel {
             self.session = None;
             self.error = Some(err.to_string());
         }
-        self.poll_request(connection);
+        self.poll_request(ui, connection);
         self.poll_lease(ui.ctx(), connection);
         if let Some(delay) = connection_poll_delay(connection.status()) {
             ui.ctx().request_repaint_after(delay);
@@ -112,7 +135,7 @@ impl Panel {
                 .inner;
             if leave {
                 if session.teacher {
-                    self.request(ui, Action::Close(session.course.clone()));
+                    self.confirm_close = Some(session.course.clone());
                 } else {
                     self.disconnect(connection);
                 }
@@ -120,16 +143,24 @@ impl Panel {
                 self.error = None;
                 super::handoff::open(ui.ctx(), target, Targets::request_approval);
             }
-        } else if let Some(action) =
-            ui.add_enabled_ui(!pending, |ui| entry(ui, &mut self.form)).inner
-        {
-            match action {
-                Action::Join(..) | Action::Teach(_) if connection.status() != Status::Stopped => {
-                    self.error = Some("请先在「管理员」页断开当前组网，再加入课程。".into());
+        } else {
+            let teacher = self.form.teacher;
+            let action = ui.add_enabled_ui(!pending, |ui| entry(ui, &mut self.form)).inner;
+            if teacher != self.form.teacher {
+                self.clear_token();
+            } else if let Some(action) = action {
+                match action {
+                    Action::Join(..) | Action::Teach(_)
+                        if connection.status() != Status::Stopped =>
+                    {
+                        self.error = Some("请先在「管理员」页断开当前组网，再加入课程。".into());
+                    }
+                    Action::Close(code) => self.confirm_close = Some(code),
+                    action => self.request(ui, action),
                 }
-                action => self.request(ui, action),
             }
         }
+        self.show_close_dialog(ui);
         if pending {
             ui.spinner();
         }
@@ -138,10 +169,24 @@ impl Panel {
         }
     }
 
+    fn show_close_dialog(&mut self, ui: &egui::Ui) {
+        let Some(code) = self.confirm_close.take() else { return };
+        let modal = egui::Modal::new(egui::Id::unique("end-course"))
+            .show(ui.ctx(), |ui| confirm_close(ui, &code));
+        if modal.inner == Some(true) {
+            self.request(ui, Action::Close(code));
+        } else if modal.inner.is_none() && !modal.should_close() {
+            self.confirm_close = Some(code);
+        }
+    }
+
     fn request(&mut self, ui: &egui::Ui, action: Action) {
         let (send, receive) = mpsc::channel();
         let path = self.config.clone();
         let token = self.form.token.clone();
+        if matches!(action, Action::Logout) {
+            self.clear_token();
+        }
         let context = ui.ctx().clone();
         thread::spawn(move || {
             let result = Client::open(&path).and_then(|client| action.run(client, &token));
@@ -152,7 +197,7 @@ impl Panel {
         self.pending = Some(receive);
     }
 
-    fn poll_request(&mut self, connection: &mut Connection) {
+    fn poll_request(&mut self, ui: &egui::Ui, connection: &mut Connection) {
         let Some(pending) = &self.pending else { return };
         let result = match pending.try_recv() {
             Ok(result) => result,
@@ -160,12 +205,33 @@ impl Panel {
             Err(mpsc::TryRecvError::Disconnected) => Err(io::Error::other("课堂请求未完成")),
         };
         self.pending = None;
-        self.error =
-            result.and_then(|reply| self.apply(reply, connection)).err().map(|err| err.to_string());
+        if let Err(err) = &result
+            && err.kind() == io::ErrorKind::PermissionDenied
+            && !self.form.token.is_empty()
+        {
+            self.clear_token();
+            if self.session.is_some() {
+                self.disconnect(connection);
+            }
+        }
+        self.error = result
+            .and_then(|reply| self.apply(ui, reply, connection))
+            .err()
+            .map(|err| err.to_string());
     }
 
-    fn apply(&mut self, reply: Reply, connection: &mut Connection) -> io::Result<()> {
+    fn apply(
+        &mut self,
+        ui: &egui::Ui,
+        reply: Reply,
+        connection: &mut Connection,
+    ) -> io::Result<()> {
         match reply {
+            Reply::LoggedIn(token) => {
+                self.form.token = token;
+                self.request(ui, Action::List);
+            }
+            Reply::LoggedOut => {}
             Reply::List(courses) => self.form.courses = Some(courses),
             Reply::Created(code) => self.form.courses.get_or_insert_with(Vec::new).insert(0, code),
             Reply::Access(access, teacher) => {
@@ -210,7 +276,33 @@ impl Panel {
     }
 }
 
+fn confirm_close(ui: &mut egui::Ui, code: &str) -> Option<bool> {
+    ui.set_width(360.0);
+    theme::title(ui, "结束这门课程？");
+    ui.label(RichText::new(code).monospace());
+    ui.label("课程号将永久失效，学生无法再加入。此操作无法撤销。");
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        if ui.button("取消").clicked() {
+            Some(false)
+        } else if ui.button(RichText::new("确认结束").color(theme::WARNING)).clicked() {
+            Some(true)
+        } else {
+            None
+        }
+    })
+    .inner
+}
+
 fn entry(ui: &mut egui::Ui, form: &mut Form) -> Option<Action> {
+    if !form.token.is_empty() {
+        return theme::card()
+            .show(ui, |ui| {
+                form.heading(ui);
+                form.manage(ui)
+            })
+            .inner;
+    }
     theme::card()
         .corner_radius(14)
         .inner_margin(0)
@@ -224,7 +316,11 @@ fn entry(ui: &mut egui::Ui, form: &mut Form) -> Option<Action> {
                     ui.vertical(|ui| {
                         ui.spacing_mut().item_spacing.x = 14.0;
                         ui.set_min_height(242.0);
-                        form.show(ui)
+                        form.heading(ui);
+                        ui.push_id(form.teacher, |ui| {
+                            if form.teacher { form.login(ui) } else { form.join(ui) }
+                        })
+                        .inner
                     })
                     .inner
                 });
@@ -267,23 +363,42 @@ fn intro(ui: &mut egui::Ui, width: f32) -> egui::Rect {
 }
 
 impl Form {
-    fn show(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        self.heading(ui);
+    fn join(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        theme::hint(ui, "粘贴教师分享的 32 位课程号，按需填写密码。");
         ui.add_space(5.0);
-        if self.teacher {
-            return self.manage(ui);
-        }
-        theme::field(ui, "课程号", "输入课程号", &mut self.course, false);
-        theme::field(ui, "课程密码", "教师设置了密码才填写", &mut self.password, true);
-        ui.add_space(7.0);
-        ui.add_sized([ui.available_width(), 40.0], theme::primary("加入课程"))
-            .clicked()
+        let code = theme::field(ui, "课程号", "输入课程号", &mut self.course, false);
+        let password =
+            theme::field(ui, "课程密码", "教师设置了密码才填写", &mut self.password, true);
+        submit(ui, "加入课程", &[code, password])
             .then(|| Action::Join(self.course.trim().into(), std::mem::take(&mut self.password)))
     }
 
+    fn login(&mut self, ui: &mut egui::Ui) -> Option<Action> {
+        theme::hint(ui, "忘记教师密码？请联系管理员重置。");
+        ui.add_space(5.0);
+        let number = theme::field(ui, "工号", "输入工号", &mut self.number, false);
+        let password =
+            theme::field(ui, "教师密码", "输入教师密码", &mut self.teacher_password, true);
+        if number.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+            password.request_focus();
+        }
+        submit(ui, "登录", &[password]).then(|| {
+            Action::Login(self.number.trim().into(), std::mem::take(&mut self.teacher_password))
+        })
+    }
+
     fn manage(&mut self, ui: &mut egui::Ui) -> Option<Action> {
-        if theme::field(ui, "教师令牌", "输入教师令牌", &mut self.token, true).changed() {
-            self.courses = None;
+        let logout = ui.allocate_ui_with_layout(
+            egui::vec2(ui.available_width(), ui.spacing().interact_size.y),
+            egui::Layout::right_to_left(egui::Align::Center),
+            |ui| {
+                let clicked = ui.button("退出登录").clicked();
+                ui.add(egui::Label::new(format!("工号：{}", self.number.trim())).truncate());
+                clicked
+            },
+        );
+        if logout.inner {
+            return Some(Action::Logout);
         }
         theme::field(ui, "课程密码", "可选，至少 8 个字符", &mut self.password, true);
         let action = ui
@@ -311,9 +426,15 @@ impl Form {
     }
 
     fn heading(&mut self, ui: &mut egui::Ui) {
-        let was_teacher = self.teacher;
         ui.horizontal(|ui| {
-            theme::title(ui, if self.teacher { "开始授课" } else { "加入课堂" });
+            let title = if !self.token.is_empty() {
+                "我的课程"
+            } else if self.teacher {
+                "教师登录"
+            } else {
+                "加入课堂"
+            };
+            theme::title(ui, title);
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 egui::Frame::new().fill(theme::SURFACE).corner_radius(9).inner_margin(3).show(
                     ui,
@@ -324,41 +445,50 @@ impl Form {
                         }
                         if ui.add(theme::tab("学生", !self.teacher)).clicked() {
                             self.teacher = false;
-                            self.token.zeroize();
-                            self.courses = None;
                         }
                     },
                 );
             });
         });
-        if self.teacher != was_teacher {
-            self.password.zeroize();
-        }
-        let description = if self.teacher {
-            "创建课程后，将课程号和所设密码发给学生。"
-        } else {
-            "输入教师分享的课程号，按需填写密码。"
-        };
-        ui.label(RichText::new(description).size(13.0).color(theme::MUTED));
+    }
+}
+
+fn submit(ui: &mut egui::Ui, label: &str, fields: &[egui::Response]) -> bool {
+    ui.add_space(7.0);
+    ui.add_sized([ui.available_width(), 40.0], theme::primary(label)).clicked()
+        || (ui.is_enabled()
+            && fields.iter().any(egui::Response::lost_focus)
+            && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+}
+
+fn copy_course(ui: &mut egui::Ui, code: &str) {
+    let id = ui.scope_id().with(code);
+    let label = if theme::recently_copied(ui, id) {
+        RichText::new("已复制").color(theme::SUCCESS)
+    } else {
+        RichText::new("复制课程号")
+    };
+    if ui.add_sized([100.0, 32.0], egui::Button::new(label)).clicked() {
+        theme::copy(ui, id, code);
     }
 }
 
 fn course_row(ui: &mut egui::Ui, code: &str) -> Option<Action> {
-    ui.vertical(|ui| {
-        ui.label(egui::RichText::new(code).monospace());
-        ui.horizontal(|ui| {
-            if ui.button("复制课程号").clicked() {
-                ui.ctx().copy_text(code.into());
-            }
-            if ui.button("进入课程").clicked() {
-                Some(Action::Teach(code.into()))
-            } else if ui.button("结束课程").clicked() {
-                Some(Action::Close(code.into()))
-            } else {
-                None
-            }
-        })
-        .inner
+    ui.separator();
+    ui.label(RichText::new(code).monospace());
+    ui.horizontal(|ui| {
+        let enter = ui.add(theme::primary("进入课程")).clicked();
+        copy_course(ui, code);
+        let close = ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.button(RichText::new("结束课程").color(theme::WARNING)).clicked()
+        });
+        if enter {
+            Some(Action::Teach(code.into()))
+        } else if close.inner {
+            Some(Action::Close(code.into()))
+        } else {
+            None
+        }
     })
     .inner
 }
@@ -378,8 +508,11 @@ impl Session {
                 .inner
             })
             .inner;
-        if self.teacher && ui.button("复制课程号").clicked() {
-            ui.ctx().copy_text(self.course.clone());
+        if self.teacher {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(RichText::new(&self.course).monospace());
+                copy_course(ui, &self.course);
+            });
         }
         let view = connection.snapshot().filter(|_| !connection.refresh_failed());
         self.show_addresses(ui, classroom::local_address(view));

@@ -42,12 +42,24 @@ impl Form {
         };
         let setup = login.needs_setup();
         let heading = if setup { "设置管理员密码" } else { "管理员登录" };
-        theme::title(ui, heading);
-        theme::hint(ui, "管理组网与设置。请使用本机密码，而非课程密码。");
+        ui.horizontal(|ui| {
+            theme::title(ui, heading);
+            theme::status(ui, "仅限本机", theme::BLUE);
+        });
+        let hint = if setup {
+            "首次使用，请为本机的组网和设置单独设置密码。"
+        } else {
+            "请输入本机管理员密码，不是教师或课堂后台密码。"
+        };
+        theme::hint(ui, hint);
         ui.add_space(9.0);
         let mut input = theme::field(ui, "登录密码", "输入密码", &mut self.password, true);
         if setup {
+            let next = input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
             input = theme::field(ui, "确认密码", "再输入一次", &mut self.confirmation, true);
+            if next {
+                input.request_focus();
+            }
         }
         let action = if setup { "设置并登录" } else { "登录" };
         let enter = input.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));

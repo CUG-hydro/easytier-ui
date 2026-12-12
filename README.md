@@ -1,7 +1,7 @@
 # EasyTier UI
 
-[![CI](https://github.com/kongdd/easytier-ui/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/kongdd/easytier-ui/actions/workflows/ci.yml)
-[![Codecov](https://codecov.io/gh/kongdd/easytier-ui/branch/main/graph/badge.svg)](https://codecov.io/gh/kongdd/easytier-ui)
+[![CI](https://github.com/CUG-hydro/easytier-ui/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CUG-hydro/easytier-ui/actions/workflows/ci.yml)
+[![Codecov](https://codecov.io/gh/CUG-hydro/easytier-ui/branch/main/graph/badge.svg)](https://codecov.io/gh/CUG-hydro/easytier-ui)
 
 独立的 Windows / macOS 桌面客户端，不依赖课程助手或官方 GUI。桌面入口为 [`src/gui.rs`](src/gui.rs)，CLI 位于 [`src/cli/`](src/cli/)，共享库位于 [`src/lib/`](src/lib/)。
 
@@ -11,9 +11,9 @@ cargo build --locked -p easytier-ui --features gui --bin easytier-ui --target-di
 
 将可信的 EasyTier 2.7.1 `easytier-core`、`easytier-cli` 放在 `easytier-ui` 旁边。Windows 使用官方 `.exe` 及其运行组件，需要 TUN 时以管理员身份运行。macOS 首次使用 TUN 时授权安装特权助手，之后连接或重启无需再次授权；无 TUN 的中继不安装助手。只连接可信的 TOML。
 
-- **上课**：教师凭令牌建课，可选设密码；学生凭课程号和所需密码加入。操作、部署与本机测试见[课堂使用指南](docs/classroom.md)。
+- **上课**：教师用工号和教师密码登录后建课，可选设课程密码；学生凭课程号和所需的课程密码加入。操作、部署与本机测试见[课堂使用指南](docs/classroom.md)。
 - **[课堂用户管理](docs/classroom.md#课堂用户管理)**：可选的独立 Web 后台，支持设置教师密码、课程归属隔离和从 Excel 批量粘贴学生名册。名册不用于入课认证。
-- **管理员**：原有组网管理界面。首次使用时设置至少 4 个字符的本机密码，可在设置中修改。每次启动后首次进入「管理员」时验证，同次运行内切换菜单无需再输。可在设置中选择下次启动显示「上课」或「管理员」，默认「上课」。切换页面不会断开或重连组网。若已连接管理组网，加入课程前请先在「管理员」页手动断开。仅在当前系统账户保存加盐的 PBKDF2 哈希，不加密组网 TOML，也不限制 CLI。
+- **管理员**：管理本机组网与设置，密码与教师账号、课堂管理后台相互独立。首次使用时设置至少 4 个字符的本机密码，可在设置中修改。每次启动后首次进入「管理员」时验证，同次运行内切换菜单无需再输。可在设置中选择下次启动显示「上课」或「管理员」，默认「上课」。切换页面不会断开或重连组网。若已连接管理组网，加入课程前请先在「管理员」页手动断开。仅在当前系统账户保存加盐的 PBKDF2 哈希，不加密组网 TOML，也不限制 CLI。
 - **新建**：本机名称默认取系统主机名，可修改并保存到 TOML。填写网络名称、密码和一个连接节点，虚拟 IPv4 自动分配。密码写入本地 TOML，请勿分享。
 - **导入**：启动时预选 `~/.config/easytier/` 下唯一的 TOML，不自动连接。可调整本机名称后连接，不复制或重写原文件。路由、ACL 等高级配置由 core 解释；管理 RPC 绑定本机回环，按独立实例名查询，不展开环境变量。不直接导入官方 GUI 的内部存储。
 - **组网**：默认以「表格」展示全部 12 列，在累计收发量下方分别显示上传、下载速率。「列表」保留主机名、虚拟 IPv4、远程、路由、协议、延迟、丢包和实时速率。窗口较窄时，列表将路由与协议、延迟与丢包、上传与下载速率分别上下排列，各项仍可独立排序。两种视图均显示 P2P 直连和中继数量。正常退出后记住视图和窗口尺寸。组网页默认随节点数量调整高度，手动调整后优先使用指定高度。
@@ -27,19 +27,21 @@ cargo build --locked -p easytier-ui --features gui --bin easytier-ui --target-di
 
 ### 安装包（Windows x64 / macOS Apple Silicon）
 
-安装包内置 [RustDesk 官方 1.5.4](https://github.com/rustdesk/rustdesk/releases/tag/1.5.4)，无需联网。检测到已有安装就跳过，否则先安装 RustDesk；失败或取消时停止，不覆盖已有配置。权限仍由系统和 RustDesk 管理。默认输出到仓库的 `dist/`：Windows 为 `EasyTier-UI-Setup-x64.exe`，macOS 为 `EasyTier-UI-Setup-arm64.pkg`。
+默认不捆绑或自动安装 RustDesk。组网无需 RustDesk；使用远程协助时，请单独安装 [RustDesk](https://github.com/rustdesk/rustdesk/releases)。默认输出到仓库的 `dist/`：Windows 为 `EasyTier-UI-Setup-x64.exe`，macOS 为 `EasyTier-UI-Setup-arm64.pkg`。
 
 - **Windows x64**：把 `easytier-ui.exe` 和官方 EasyTier x64 的 core、cli 及运行组件放进同一个 `payload` 目录。用 Inno Setup 6.5 或更新版本从仓库根目录打包：
 
   ```cmd
-  ISCC.exe "/DPayload=C:\build\payload" "/DRustDeskMsi=C:\Downloads\rustdesk-1.5.4-x86_64.msi" scripts\package-easytier-ui-windows.iss
+  ISCC.exe "/DPayload=C:\build\payload" scripts\package-easytier-ui-windows.iss
   ```
 
-- **macOS Apple Silicon**：先生成已签名的 `.app`，再用官方 arm64 DMG 生成 `.pkg`。`.pkg` 对应的 `INSTALLER_SIGN_IDENTITY` 须是 Installer 证书；未提供时只生成未签名的本地安装包。
+- **macOS Apple Silicon**：先生成已签名的 `.app`，再生成 `.pkg`。`.pkg` 对应的 `INSTALLER_SIGN_IDENTITY` 须是 Installer 证书；未提供时只生成未签名的本地安装包。
 
   ```sh
-  scripts/package-easytier-ui-macos-installer.sh 'EasyTier UI.app' rustdesk-1.5.4-aarch64.dmg
+  scripts/package-easytier-ui-macos-installer.sh 'EasyTier UI.app'
   ```
+
+如需恢复离线捆绑，将 GitHub Actions 仓库变量 `BUNDLE_RUSTDESK` 设为 `true`。本地打包时，Windows 在脚本名前加 `"/DRustDeskMsi=C:\Downloads\rustdesk-1.5.4-x86_64.msi"`，macOS 在应用路径后加 `rustdesk-1.5.4-aarch64.dmg`。仅支持[官方 1.5.4 安装包](https://github.com/rustdesk/rustdesk/releases/tag/1.5.4)，检测到已有安装时跳过。
 
 ### macOS 打包与卸载
 

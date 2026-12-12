@@ -11,6 +11,9 @@ permissions:
   contents: read
   actions: read
 
+env:
+  BUNDLE_RUSTDESK: ${{ vars.BUNDLE_RUSTDESK == 'true' }}
+
 concurrency:
   group: release-main
   cancel-in-progress: false
@@ -80,10 +83,14 @@ jobs:
           }
           $temp = $env:RUNNER_TEMP
           $zip = "$temp\easytier.zip"
-          $msi = "$temp\rustdesk.msi"
+          $rustdesk = @()
           $inno = "$temp\inno.exe"
           Download 'https://github.com/EasyTier/EasyTier/releases/download/v2.7.1/easytier-windows-x86_64-v2.7.1.zip' $zip '6279ce18906f345345780b2f0c507125fcae861a54c45cc62efe58d5312de46b'
-          Download 'https://github.com/rustdesk/rustdesk/releases/download/1.5.4/rustdesk-1.5.4-x86_64.msi' $msi 'ed73b724f3e35adadf5c8ec424a03fee88729b37b7553379719a50f2b99c65fd'
+          if ($env:BUNDLE_RUSTDESK -eq 'true') {
+            $msi = "$temp\rustdesk.msi"
+            Download 'https://github.com/rustdesk/rustdesk/releases/download/1.5.4/rustdesk-1.5.4-x86_64.msi' $msi 'ed73b724f3e35adadf5c8ec424a03fee88729b37b7553379719a50f2b99c65fd'
+            $rustdesk = @("/DRustDeskMsi=$msi")
+          }
           Download 'https://github.com/jrsoftware/issrc/releases/download/is-6_5_4/innosetup-6.5.4.exe' $inno 'fa73bf47a4da250d185d07561c2bfda387e5e20db77e4570004cf6a133cc10b1'
           Expand-Archive $zip "$temp\easytier"
           $core = @(Get-ChildItem "$temp\easytier" -Recurse -File -Filter easytier-core.exe)
@@ -96,7 +103,7 @@ jobs:
           Set-Content "$payload\classroom-api.txt" 'https://ecohydro.top:8443' -Encoding ascii
           $install = Start-Process $inno -ArgumentList "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /DIR=$temp\inno" -Wait -PassThru
           if ($install.ExitCode -ne 0) { throw 'Inno Setup installation failed' }
-          & "$temp\inno\ISCC.exe" "/DPayload=$payload" "/DRustDeskMsi=$msi" scripts\package-easytier-ui-windows.iss
+          & "$temp\inno\ISCC.exe" "/DPayload=$payload" @rustdesk scripts\package-easytier-ui-windows.iss
           if ($LASTEXITCODE -ne 0) { throw 'Installer compilation failed' }
           if (!(Test-Path dist\EasyTier-UI-Setup-x64.exe)) { throw 'Missing installer' }
       - uses: actions/upload-artifact@v4
@@ -111,7 +118,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 60
     env:
-      SIGN_IDENTITY: C55E3DD5B11F4C85BC2EB19BE408E19E69F2E90C
+      SIGN_IDENTITY: 889212A448F34BC42B2424035BB9485DE4942F52
     steps:
       - uses: actions/checkout@v5
         with:
@@ -124,7 +131,7 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = arm64
           if [ -z "$MACOS_SIGNING_P12_BASE64" ]; then
-            echo "::error::Required Mac Helper Local Signing certificate unavailable."
+            echo "::error::Required KongDD Code Signing certificate unavailable."
             exit 1
           fi
           keychain="$RUNNER_TEMP/release.keychain-db"
@@ -163,11 +170,18 @@ jobs:
           export CLASSROOM_API_FILE="$RUNNER_TEMP/classroom-api.txt"
           bin="$RUNNER_TEMP/easytier/target/release"
           sh scripts/package-easytier-ui-macos.sh target/release/easytier-ui "$bin/easytier-core" "$bin/easytier-cli" 'dist/EasyTier UI.app'
-          dmg="$RUNNER_TEMP/rustdesk-1.5.4-aarch64.dmg"
-          curl -fsSL --retry 3 https://github.com/rustdesk/rustdesk/releases/download/1.5.4/rustdesk-1.5.4-aarch64.dmg -o "$dmg"
-          sh scripts/package-easytier-ui-macos-installer.sh 'dist/EasyTier UI.app' "$dmg" dist/EasyTier-UI-Setup-arm64.pkg
+          set -- 'dist/EasyTier UI.app'
+          if [ "$BUNDLE_RUSTDESK" = true ]; then
+            dmg="$RUNNER_TEMP/rustdesk-1.5.4-aarch64.dmg"
+            curl -fsSL --retry 3 https://github.com/rustdesk/rustdesk/releases/download/1.5.4/rustdesk-1.5.4-aarch64.dmg -o "$dmg"
+            set -- "$@" "$dmg"
+          fi
+          sh scripts/package-easytier-ui-macos-installer.sh "$@" dist/EasyTier-UI-Setup-arm64.pkg
           test -s dist/EasyTier-UI-Setup-arm64.pkg
           pkgutil --expand dist/EasyTier-UI-Setup-arm64.pkg "$RUNNER_TEMP/pkg-check"
+          if [ "$BUNDLE_RUSTDESK" != true ]; then
+            test ! -e "$RUNNER_TEMP/pkg-check/Scripts"
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: macos-installer

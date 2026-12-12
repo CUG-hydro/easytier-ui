@@ -1,7 +1,7 @@
 [Setup]
 AppId=org.course-assistant.easytier-ui
 AppName=EasyTier UI
-AppVersion=0.1.0
+AppVersion=0.1.1
 DefaultDirName={autopf}\EasyTier UI
 ArchitecturesAllowed=x64os
 ArchitecturesInstallIn64BitMode=x64os
@@ -10,12 +10,15 @@ OutputDir=..\dist
 OutputBaseFilename=EasyTier-UI-Setup-x64
 
 [Files]
+#ifdef RustDeskMsi
 Source: "{#RustDeskMsi}"; DestName: "rustdesk.msi"; Flags: dontcopy noencryption
+#endif
 Source: "{#Payload}\*"; Excludes: "rustdesk*.msi"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 [Icons]
 Name: "{commonprograms}\EasyTier UI"; Filename: "{app}\easytier-ui.exe"
 
+#ifdef RustDeskMsi
 [Code]
 const
   MsiInstallKey = 'Software\RustDesk\InstallState\RustDesk';
@@ -62,3 +65,4 @@ begin
   else if (Code <> 0) or not RustDeskInstalled then
     Result := Format('RustDesk installation could not be confirmed (MSI exit code %d).', [Code]);
 end;
+#endif

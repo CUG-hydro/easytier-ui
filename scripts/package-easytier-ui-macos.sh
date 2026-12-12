@@ -54,7 +54,7 @@ cat > "$bundle/Contents/Info.plist" <<'PLIST'
     <key>CFBundleExecutable</key><string>easytier-ui</string>
     <key>CFBundleName</key><string>EasyTier UI</string>
     <key>CFBundlePackageType</key><string>APPL</string>
-    <key>CFBundleShortVersionString</key><string>0.1.0</string>
+    <key>CFBundleShortVersionString</key><string>0.1.1</string>
     <key>CFBundleVersion</key><string>1</string>
     <key>CFBundleIconFile</key><string>AppIcon.icns</string>
 </dict></plist>

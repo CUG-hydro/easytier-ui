@@ -37,7 +37,13 @@ fn lease_uses_request_start_and_does_not_accept_late_replies() {
 
 const CODE: &str = "0123456789ab4def8123456789abcdef";
 
-fn status_server(status: &'static str, body: &'static str) -> (String, thread::JoinHandle<()>) {
+fn post_server(
+    path: &'static str,
+    payload: Value,
+    token: Option<&'static str>,
+    status: &'static str,
+    body: &'static str,
+) -> (String, thread::JoinHandle<()>) {
     use std::{
         io::{BufRead, BufReader, Read, Write},
         net::TcpListener,
@@ -51,7 +57,8 @@ fn status_server(status: &'static str, body: &'static str) -> (String, thread::J
         let mut reader = BufReader::new(&mut stream);
         let mut line = String::new();
         reader.read_line(&mut line).unwrap();
-        assert_eq!(line, "POST /status HTTP/1.1\r\n");
+        assert_eq!(line, format!("POST {path} HTTP/1.1\r\n"));
+        let mut authorization = None;
         let mut length = 0;
         loop {
             line.clear();
@@ -60,14 +67,17 @@ fn status_server(status: &'static str, body: &'static str) -> (String, thread::J
                 break;
             }
             let (name, value) = line.split_once(':').unwrap();
-            assert!(!name.eq_ignore_ascii_case("authorization"));
+            if name.eq_ignore_ascii_case("authorization") {
+                authorization = Some(value.trim().to_owned());
+            }
             if name.eq_ignore_ascii_case("content-length") {
                 length = value.trim().parse().unwrap();
             }
         }
         let mut bytes = vec![0; length];
         reader.read_exact(&mut bytes).unwrap();
-        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), json!({"code": CODE}));
+        assert_eq!(authorization, token.map(|value| format!("Bearer {value}")));
+        assert_eq!(serde_json::from_slice::<Value>(&bytes).unwrap(), payload);
         write!(
             stream,
             "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -76,6 +86,26 @@ fn status_server(status: &'static str, body: &'static str) -> (String, thread::J
         .unwrap();
     });
     (address, worker)
+}
+
+#[test]
+fn teacher_password_is_only_sent_at_login() {
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let credentials = json!({"number": "001", "password": " pass word "});
+    let reply = r#"{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#;
+    let (url, worker) = post_server("/teacher/login", credentials.clone(), None, "200 OK", reply);
+    let session = Client::new(&url).unwrap().login(" 001 ", " pass word ").unwrap();
+    worker.join().unwrap();
+    assert_eq!(session.as_str(), TOKEN);
+
+    let (url, worker) = post_server("/teacher/logout", json!({}), Some(TOKEN), "200 OK", "{}");
+    Client::new(&url).unwrap().logout(&session).unwrap();
+    worker.join().unwrap();
+
+    let (url, worker) = post_server("/teacher/login", credentials, None, "401 Unauthorized", "{}");
+    let err = Client::new(&url).unwrap().login("001", " pass word ").unwrap_err();
+    worker.join().unwrap();
+    assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
 
 #[test]
@@ -89,7 +119,7 @@ fn status_requests_renew_or_revoke_the_managed_lease() {
         ("200 OK", r#"{"active":"true"}"#, None),
         ("503 Service Unavailable", "{}", None),
     ] {
-        let (address, worker) = status_server(status, body);
+        let (address, worker) = post_server("/status", json!({"code": CODE}), None, status, body);
         fs::write(&path, address).unwrap();
         let start = Instant::now() - Duration::from_secs(1);
         let mut lease = Lease::new(start);
