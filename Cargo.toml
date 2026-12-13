@@ -40,9 +40,12 @@ path = "tests/classroom_managed.rs"
 required-features = ["gui"]
 
 [features]
-gui = ["dep:eframe", "dep:memmap2", "dep:rfd", "dep:ring", "dep:time", "dep:ureq", "dep:url", "dep:windows-sys", "dep:zeroize"]
+gui = ["classroom-api", "dep:eframe", "dep:memmap2", "dep:rfd", "dep:ring", "dep:time", "dep:windows-sys"]
+mobile = ["classroom-api", "dep:jni"]
+classroom-api = ["dep:ureq", "dep:url", "dep:zeroize"]
 
 [dependencies]
+jni = { version = "0.21", optional = true, default-features = false }
 ring = { version = "0.17", optional = true }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

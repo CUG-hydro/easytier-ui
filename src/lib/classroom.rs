@@ -11,7 +11,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-#[cfg(feature = "gui")]
+#[cfg(feature = "classroom-api")]
 pub mod api;
 
 const TEACHER: &str = "etui-class-teacher";
@@ -35,8 +35,27 @@ pub struct Access {
     pub p2p: bool,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Device {
+    Teacher,
+    Student,
+    Mobile,
+}
+
 impl Access {
     pub fn profile(&self, teacher: bool) -> io::Result<NamedTempFile> {
+        let device = if teacher { Device::Teacher } else { Device::Student };
+        let mut file = NamedTempFile::new()?;
+        file.write_all(self.config(device)?.as_bytes())?;
+        Ok(file)
+    }
+
+    pub fn mobile_profile(&self) -> io::Result<String> {
+        self.config(Device::Mobile)
+    }
+
+    fn config(&self, device: Device) -> io::Result<String> {
+        let teacher = device == Device::Teacher;
         if !valid_code(&self.code)
             || !NETWORK_PREFIXES
                 .iter()
@@ -47,11 +66,12 @@ impl Access {
         {
             return Err(invalid("课堂服务返回了无效的入网配置"));
         }
-        let hostname = if teacher {
-            TEACHER.into()
-        } else {
-            format!("{STUDENT}{}", &Uuid::new_v4().simple().to_string()[..8])
+        let hostname = match device {
+            Device::Teacher => TEACHER.into(),
+            Device::Student => format!("{STUDENT}{}", &Uuid::new_v4().simple().to_string()[..8]),
+            Device::Mobile => format!("mobile-{}", &Uuid::new_v4().simple().to_string()[..8]),
         };
+        let bind = device != Device::Mobile && !loopback_relay(&self.relay);
         let mut config = toml::toml! {
             hostname = (hostname)
             dhcp = true
@@ -64,7 +84,7 @@ impl Access {
             enabled = true
             [flags]
             // A local test gateway must be reached through loopback, not a physical NIC.
-            bind_device = (!loopback_relay(&self.relay))
+            bind_device = (bind)
             disable_upnp = true
             disable_p2p = (!self.p2p)
             disable_tcp_hole_punching = (!self.p2p)
@@ -89,15 +109,14 @@ impl Access {
                 config.insert("dhcp".into(), cidr.clone().into());
             }
         }
-        let (table, key) = if teacher {
+        // Phones use the owner key but DHCP, leaving the teacher desktop at .1.
+        let (table, key) = if device != Device::Student {
             ("network_identity", "network_secret")
         } else {
             ("secure_mode", "local_private_key")
         };
         config[table].as_table_mut().unwrap().insert(key.into(), self.key.clone().into());
-        let mut file = NamedTempFile::new()?;
-        file.write_all(config.to_string().as_bytes())?;
-        Ok(file)
+        Ok(config.to_string())
     }
 }
 

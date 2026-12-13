@@ -54,6 +54,15 @@ impl Client {
     }
 
     pub fn login(&self, number: &str, password: &str) -> io::Result<Zeroizing<String>> {
+        self.sign_in(number, password, false)
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn mobile_login(&self, number: &str, password: &str) -> io::Result<Zeroizing<String>> {
+        self.sign_in(number, password, true)
+    }
+
+    fn sign_in(&self, number: &str, password: &str, remember_mobile: bool) -> io::Result<Zeroizing<String>> {
         #[derive(serde::Deserialize)]
         struct Session {
             token: String,
@@ -62,7 +71,10 @@ impl Client {
         if number.is_empty() || password.is_empty() {
             return Err(invalid("请输入工号和教师密码"));
         }
-        let body = json!({"number": number, "password": password});
+        let mut body = json!({"number": number, "password": password});
+        if remember_mobile {
+            body["remember_mobile"] = true.into();
+        }
         let session: Session = self.request("/teacher/login", None, Some(body))?;
         let token = Zeroizing::new(session.token);
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -264,6 +276,9 @@ fn service_error(path: &str, error: Error) -> io::Error {
                 "教师登录已失效，请重新登录"
             };
             return io::Error::new(io::ErrorKind::PermissionDenied, message);
+        }
+        Error::StatusCode(403 | 404) if path == "/teach" => {
+            return io::Error::new(io::ErrorKind::NotFound, "课程已结束或无权管理");
         }
         Error::StatusCode(403) => "无权管理该课程",
         Error::StatusCode(429) => "登录请求过多，请稍后再试",

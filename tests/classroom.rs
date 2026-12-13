@@ -41,6 +41,21 @@ fn teacher_and_student_join_the_same_gateway_with_separate_authentication() {
 }
 
 #[test]
+fn mobile_uses_owner_access_without_claiming_the_desktop_address() {
+    let mut access = access(RELAY, NETWORK, KEY);
+    access.cidr = Some("10.200.22.0/24".into());
+    let config = access.mobile_profile().unwrap().parse::<toml::Table>().unwrap();
+    assert_eq!(config["network_identity"]["network_secret"].as_str(), Some(KEY));
+    assert_eq!(config["dhcp"].as_str(), Some("10.200.22.0/24"));
+    assert_eq!(config["flags"]["bind_device"].as_bool(), Some(false));
+    assert_eq!(config["secure_mode"]["enabled"].as_bool(), Some(true));
+    assert!(!config.contains_key("ipv4"));
+    assert_eq!(config["hostname"].as_str().and_then(parse_member), None);
+    access.cidr = Some("0.0.0.0/0".into());
+    assert!(access.mobile_profile().is_err());
+}
+
+#[test]
 fn classroom_profiles_use_the_assigned_subnet_and_teacher_address() {
     let mut access = access(RELAY, NETWORK, KEY);
     for (cidr, expected) in

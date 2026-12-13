@@ -62,6 +62,11 @@ class Users:
                 enabled INTEGER NOT NULL DEFAULT 1,
                 digest BLOB UNIQUE
             );
+            CREATE TABLE IF NOT EXISTS mobile_sessions (
+                digest BLOB PRIMARY KEY,
+                teacher_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+                version BLOB NOT NULL
+            );
             CREATE TABLE IF NOT EXISTS owners (
                 code TEXT PRIMARY KEY,
                 teacher_id INTEGER NOT NULL REFERENCES users(id)
@@ -174,6 +179,27 @@ class Users:
         except ValueError:
             return False
         return bool(row and hmac.compare_digest(row[0], version))
+
+    def remember_mobile(self, token: str, teacher_id: int, version: bytes) -> None:
+        self.db.execute(
+            "INSERT INTO mobile_sessions (digest, teacher_id, version) VALUES (?, ?, ?)",
+            (_digest(token), teacher_id, version),
+        )
+
+    def mobile_owner(self, token: str) -> int | None:
+        if not re.fullmatch(r"[0-9a-f]{64}", token):
+            return None
+        row = self.db.execute(
+            """SELECT u.id FROM mobile_sessions s JOIN users u ON u.id = s.teacher_id
+               WHERE s.digest = ? AND u.session_version = s.version
+                 AND u.enabled = 1 AND u.role = 'teacher'""",
+            (_digest(token),),
+        ).fetchone()
+        return row[0] if row else None
+
+    def forget_mobile(self, token: str) -> None:
+        if re.fullmatch(r"[0-9a-f]{64}", token):
+            self.db.execute("DELETE FROM mobile_sessions WHERE digest = ?", (_digest(token),))
 
     def _require_match(self, cursor, user_id: int) -> None:
         if cursor.rowcount:

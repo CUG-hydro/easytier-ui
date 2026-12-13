@@ -3,6 +3,8 @@
 [![CI](https://github.com/CUG-hydro/easytier-ui/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/CUG-hydro/easytier-ui/actions/workflows/ci.yml)
 [![Codecov](https://codecov.io/gh/CUG-hydro/easytier-ui/branch/main/graph/badge.svg)](https://codecov.io/gh/CUG-hydro/easytier-ui)
 
+[Android ARM64 版](android/README.md)仅提供组网管理。使用现有服务端教师账号（工号和密码）登录，自动获取本账号可管理的组网，无需导入 TOML。
+
 独立的 Windows / macOS 桌面客户端，不依赖课程助手或官方 GUI。桌面入口为 [`src/gui.rs`](src/gui.rs)，CLI 位于 [`src/cli/`](src/cli/)，共享库位于 [`src/lib/`](src/lib/)。
 
 ```sh

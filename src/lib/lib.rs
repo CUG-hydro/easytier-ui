@@ -3,6 +3,8 @@ pub mod connection;
 pub mod inspect;
 #[cfg(feature = "gui")]
 pub mod login;
+#[cfg(feature = "mobile")]
+mod mobile;
 pub mod profile;
 pub mod remote;
 #[cfg(feature = "gui")]

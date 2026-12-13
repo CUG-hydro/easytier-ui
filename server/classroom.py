@@ -300,11 +300,15 @@ class TeacherSessions:
             raise ApiError(401)
         self.sessions = {k: v for k, v in self.sessions.items() if v[0] > now}
         token = secrets.token_hex(32)
-        self.sessions[token] = (now + 8 * 3600, *identity)
+        if body.get("remember_mobile") is True:
+            self.users.remember_mobile(token, *identity)
+        else:
+            self.sessions[token] = (now + 8 * 3600, *identity)
         return {"token": token}
 
     def logout(self, token):
-        self.sessions.pop(token, None)
+        if self.sessions.pop(token, None) is None and self.users is not None:
+            self.users.forget_mobile(token)
 
     def teacher_id(self, token):
         session = self.sessions.get(token)
@@ -332,13 +336,16 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return body if isinstance(body, dict) else None
 
-    def authenticate(self, users):
+    def authenticate(self, users, route):
         auth = self.headers.get("Authorization", "")
         if hmac.compare_digest(auth.encode(), self.server.teacher_auth):
             return None
         if users is not None and auth.startswith("Bearer "):
             token = auth.removeprefix("Bearer ")
             teacher_id = self.server.sessions.teacher_id(token) or users.teacher_id(token)
+            # Persistent phone credentials cannot create or close courses.
+            if teacher_id is None and route in (("GET", "/courses"), ("POST", "/teach")):
+                teacher_id = users.mobile_owner(token)
             if teacher_id is not None:
                 return teacher_id
         raise ApiError(401)
@@ -357,7 +364,7 @@ class Handler(BaseHTTPRequestHandler):
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                 self.server.sessions.logout(token)
                 return {}
-            teacher_id = None if public else self.authenticate(app.users)
+            teacher_id = None if public else self.authenticate(app.users, route)
             if body is None:
                 raise ApiError(400)
             return self.route(app, route, body, teacher_id)

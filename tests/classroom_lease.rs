@@ -108,6 +108,27 @@ fn teacher_password_is_only_sent_at_login() {
     assert_eq!(err.kind(), io::ErrorKind::PermissionDenied);
 }
 
+#[cfg(feature = "mobile")]
+#[test]
+fn phone_requests_a_persistent_session_only_at_login() {
+    let credentials = json!({"number": "001", "password": "phone-pass", "remember_mobile": true});
+    let reply = r#"{"token":"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"}"#;
+    let (url, worker) = post_server("/teacher/login", credentials, None, "200 OK", reply);
+    let session = Client::new(&url).unwrap().mobile_login("001", "phone-pass").unwrap();
+    worker.join().unwrap();
+    assert_eq!(session.len(), 64);
+}
+
+#[test]
+fn revoked_network_is_not_a_transient_connection_error() {
+    for status in ["403 Forbidden", "404 Not Found"] {
+        let (url, worker) = post_server("/teach", json!({"code": CODE}), Some(CODE), status, "{}");
+        let error = Client::new(&url).unwrap().teach(CODE, CODE).err().unwrap();
+        worker.join().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+    }
+}
+
 #[test]
 fn status_requests_renew_or_revoke_the_managed_lease() {
     let dir = tempfile::tempdir().unwrap();

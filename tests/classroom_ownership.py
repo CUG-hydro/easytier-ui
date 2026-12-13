@@ -18,7 +18,8 @@ class OwnershipTest(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         root = Path(directory.name)
-        self.users = Users(root / "users.db")
+        self.db_path = root / "users.db"
+        self.users = Users(self.db_path)
         self.addCleanup(self.users.close)
         self.alice = self.users.create("teacher", "001", "甲老师")
         self.bob = self.users.create("teacher", "002", "乙老师")
@@ -71,6 +72,41 @@ class OwnershipTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/teacher/login", credentials)[0], 401)
         credentials["password"] = "replacement"
         self.assertEqual(self.request("POST", "/close", course, login())[0], 200)
+
+    def test_mobile_login_persists_but_cannot_manage_courses(self):
+        uid = self.alice["id"]
+        self.users.set_password(uid, "phone-pass")
+        own = self.create(self.alice["token"])
+        other = self.create(self.bob["token"])
+        credentials = {"number": "001", "password": "phone-pass", "remember_mobile": True}
+
+        def login():
+            status, data = self.request("POST", "/teacher/login", credentials)
+            self.assertEqual(status, 200)
+            return data["token"]
+
+        phone, tablet = login(), login()
+        self.assertNotEqual(phone, tablet)
+        self.assertNotIn(phone, self.server.sessions.sessions)
+        reopened = Users(self.db_path)
+        self.addCleanup(reopened.close)
+        self.assertEqual(reopened.mobile_owner(phone), uid)
+        with patch("server.classroom.time.monotonic", return_value=10**10):
+            self.assertEqual(self.request("GET", "/courses", token=phone), (200, {"courses": [own["code"]]}))
+            self.assertEqual(self.request("POST", "/teach", own, phone)[0], 200)
+        self.assertEqual(self.request("POST", "/teach", other, phone)[0], 403)
+        for path in ("/courses", "/courses/protected", "/close"):
+            self.assertEqual(self.request("POST", path, own, phone)[0], 401)
+        self.assertEqual(self.request("POST", "/teacher/logout", {}, phone)[0], 200)
+        self.assertIsNone(reopened.mobile_owner(phone))
+        self.assertEqual(self.request("GET", "/courses", token=phone)[0], 401)
+        self.assertEqual(self.request("GET", "/courses", token=tablet)[0], 200)
+        self.users.set_enabled(uid, False)
+        self.users.set_enabled(uid, True)
+        self.assertEqual(self.request("GET", "/courses", token=tablet)[0], 401)
+        phone = login()
+        self.users.set_password(uid, "new-phone-pass")
+        self.assertEqual(self.request("GET", "/courses", token=phone)[0], 401)
 
     def test_teacher_login_rate_limit_and_expiry(self):
         self.users.set_password(self.alice["id"], "teacher-pass")
