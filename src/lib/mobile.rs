@@ -1,4 +1,6 @@
 //! Android JNI bridge. Only the session token is persisted by the VPN service.
+mod peers;
+
 use crate::classroom::api::Client;
 use jni::JNIEnv;
 use jni::objects::{JClass, JString};
@@ -12,18 +14,22 @@ const SERVER: &str = match option_env!("EASYTIER_MOBILE_API") {
 };
 
 fn request(operation: &str, value: &str, argument: &str) -> io::Result<String> {
+    if operation == "peers" {
+        return peers::sample(value, argument == "reset");
+    }
     let client = Client::new(SERVER)?;
     match operation {
         "login" => Ok(client.mobile_login(value, argument)?.to_string()),
-        // The shared client accepts only 32-digit hexadecimal network IDs.
-        "list" => Ok(client.list(value)?.join("\n")),
-        "profile" => client.teach(argument, value)?.mobile_profile(),
+        "list" => Ok(client.mobile_networks(value, argument == "default")?.join("\n")),
+        "profile" => client.mobile_profile(argument, value),
         "check" => {
-            if !client.list(value)?.iter().any(|code| code == argument) {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "组网已关闭或无权访问",
-                ));
+            let codes = if argument == "management" {
+                client.mobile_networks(value, true)?
+            } else {
+                client.list(value)?
+            };
+            if !codes.iter().any(|code| code == argument) {
+                return Err(io::Error::new(io::ErrorKind::NotFound, "组网已关闭或无权访问"));
             }
             Ok(String::new())
         }

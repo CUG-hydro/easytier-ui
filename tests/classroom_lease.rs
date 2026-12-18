@@ -119,6 +119,30 @@ fn phone_requests_a_persistent_session_only_at_login() {
     assert_eq!(session.len(), 64);
 }
 
+#[cfg(feature = "mobile")]
+#[test]
+fn management_profile_is_not_a_classroom_or_a_desktop_clone() {
+    const TOKEN: &str = "a0123456789abcdef0123456789abcdef";
+    let (url, server) = post_server(
+        "/teach",
+        json!({"code": "management"}),
+        Some(TOKEN),
+        "200 OK",
+        r#"{"network":"private","key":"test-only","relay":"tcp://127.0.0.1:11010",
+            "cidr":"10.44.77.0/24","ipv4":"10.44.77.2/24","rpc_portal":"0.0.0.0:1234"}"#,
+    );
+    let client = Client::new(&url).unwrap();
+    assert!(client.teach("management", TOKEN).is_err());
+    let profile = client.mobile_profile("management", TOKEN).unwrap();
+    let config = profile.parse::<toml::Table>().unwrap();
+    assert_eq!(config["network_identity"]["network_secret"].as_str(), Some("test-only"));
+    assert_eq!(config["dhcp"].as_str(), Some("10.44.77.0/24"));
+    assert!(!config.contains_key("ipv4"));
+    assert!(!config.contains_key("secure_mode"));
+    assert!(!config.contains_key("rpc_portal"));
+    server.join().unwrap();
+}
+
 #[test]
 fn revoked_network_is_not_a_transient_connection_error() {
     for status in ["403 Forbidden", "404 Not Found"] {

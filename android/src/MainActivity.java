@@ -3,6 +3,9 @@ package io.github.kongdd.easytier;
 import android.Manifest;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.ActivityNotFoundException;
+import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.net.Uri;
@@ -10,24 +13,20 @@ import android.net.VpnService;
 import android.os.Build;
 import android.os.Bundle;
 import android.provider.Settings;
-import android.text.InputType;
 import android.view.View;
-import android.view.inputmethod.EditorInfo;
-import android.widget.Button;
+import android.view.inputmethod.InputMethodManager;
 import android.widget.EditText;
-import android.widget.LinearLayout;
-import android.widget.ScrollView;
-import android.widget.TextView;
+import android.widget.Toast;
 
 import java.io.IOException;
+import java.util.concurrent.ScheduledFuture;
 
 public final class MainActivity extends Activity implements SharedPreferences.OnSharedPreferenceChangeListener {
     private static final int VPN = 1;
     private SharedPreferences prefs;
-    private TextView account, status;
+    private Dashboard screen;
     private EditText username, password;
-    private LinearLayout login, management;
-    private Button submit, connect, select, logout;
+    private ScheduledFuture<?> watch;
     private boolean busy;
 
     @Override protected void onCreate(Bundle state) {
@@ -35,82 +34,82 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         prefs = getSharedPreferences("vpn", MODE_PRIVATE);
         // Earlier profiles and eight-hour tokens cannot be upgraded to device credentials.
         if (prefs.contains("profile") || prefs.contains("token")) prefs.edit().clear().apply();
-        ScrollView page = new ScrollView(this);
-        page.setFitsSystemWindows(true);
-        LinearLayout panel = column();
-        int margin = (int) (24 * getResources().getDisplayMetrics().density);
-        panel.setPadding(margin, margin, margin, margin);
-        page.addView(panel);
-        setContentView(page);
-        text(panel, "EasyTier UI · 管理员", 16);
-        text(panel, "组网管理", 28);
-        account = text(panel, "", 17);
-        status = text(panel, "", 16);
-        login = column();
-        panel.addView(login);
-        username = field("用户名（工号）", InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        password = field("密码", InputType.TYPE_TEXT_VARIATION_PASSWORD);
-        password.setImeOptions(EditorInfo.IME_ACTION_DONE);
-        password.setOnEditorActionListener((v, action, event) -> {
-            if (action != EditorInfo.IME_ACTION_DONE) return false;
-            loadNetworks();
-            return true;
-        });
-        submit = button(login, "登录", v -> loadNetworks());
-        management = column();
-        panel.addView(management);
-        connect = button(management, "连接", v -> toggle());
-        select = button(management, "选择组网", v -> loadNetworks());
-        logout = button(management, "退出登录", v -> signOut());
-        text(management, "后台设置", 18);
-        text(management, "电池用量选「不受限制」，开机自动连接需启用「始终开启 VPN」。", 15);
-        button(management, "应用设置", v -> startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
-                Uri.parse("package:" + getPackageName()))));
-        button(management, "系统 VPN 设置", v -> startActivity(new Intent(Settings.ACTION_VPN_SETTINGS)));
+        getWindow().setStatusBarColor(Dashboard.PAPER);
+        getWindow().setNavigationBarColor(Dashboard.PAPER);
+        getWindow().getDecorView().setSystemUiVisibility(
+                View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+        screen = new Dashboard(this);
+        username = screen.username;
+        password = screen.password;
+        if (state == null && prefs.contains("session") && !prefs.contains("code")) loadNetworks();
         if (Build.VERSION.SDK_INT >= 33 && state == null) {
             requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 0);
         }
     }
 
-    private LinearLayout column() {
-        LinearLayout layout = new LinearLayout(this);
-        layout.setOrientation(LinearLayout.VERTICAL);
-        return layout;
+    void remote(String address) {
+        if (TunnelService.localAddress() == null) return;
+        Uri link = Uri.parse("rustdesk://connect/" + address);
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, link).setPackage("com.carriez.flutter_hbb"));
+        } catch (ActivityNotFoundException | SecurityException unavailable) {
+            new AlertDialog.Builder(this).setTitle("需要 RustDesk")
+                    .setMessage("请在手机安装官方 RustDesk，并在电脑端开启「直接 IP 访问」。\n\n电脑地址：" + address)
+                    .setPositiveButton("官网下载", (d, i) -> downloadRustDesk())
+                    .setNeutralButton("复制 IP", (d, i) -> getSystemService(ClipboardManager.class)
+                            .setPrimaryClip(ClipData.newPlainText("RustDesk", address)))
+                    .setNegativeButton("取消", null).show();
+        }
     }
 
-    private EditText field(String hint, int variation) {
-        EditText field = new EditText(this);
-        field.setHint(hint);
-        field.setSingleLine(true);
-        field.setInputType(InputType.TYPE_CLASS_TEXT | variation);
-        login.addView(field);
-        return field;
+    private void downloadRustDesk() {
+        Uri url = Uri.parse("https://rustdesk.com/download");
+        try {
+            startActivity(new Intent(Intent.ACTION_VIEW, url));
+        } catch (ActivityNotFoundException unavailable) {
+            Toast.makeText(this, url.toString(), Toast.LENGTH_LONG).show();
+        }
     }
 
-    private TextView text(LinearLayout panel, String label, int size) {
-        TextView view = new TextView(this);
-        view.setText(label);
-        view.setTextSize(size);
-        view.setPadding(0, 24, 0, 32);
-        panel.addView(view);
-        return view;
+    void settings() {
+        if (busy) return;
+        String account = prefs.getString("username", "");
+        String[] items = {"电池与后台运行", "系统 VPN 设置", "退出登录"};
+        new AlertDialog.Builder(this).setTitle("账号  ·  " + account)
+                .setItems(items, (dialog, index) -> {
+                    if (index == 0) {
+                        batterySettings();
+                    } else if (index == 1) {
+                        startActivity(new Intent(Settings.ACTION_VPN_SETTINGS));
+                    } else {
+                        signOut();
+                    }
+                }).show();
     }
 
-    private Button button(LinearLayout panel, String label, View.OnClickListener click) {
-        Button button = new Button(this);
-        button.setText(label);
-        button.setOnClickListener(click);
-        panel.addView(button);
-        return button;
+    private void batterySettings() {
+        Intent settings = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.parse("package:" + getPackageName()));
+        new AlertDialog.Builder(this).setTitle("保持后台连接")
+                .setMessage("将电池用量设为「不受限制」。如需开机自动连接，请在系统 VPN 设置中启用「始终开启 VPN」。")
+                .setPositiveButton("应用设置", (d, i) -> startActivity(settings))
+                .setNegativeButton("取消", null).show();
     }
 
     @Override protected void onStart() {
         super.onStart();
         prefs.registerOnSharedPreferenceChangeListener(this);
         render();
+        watch = TunnelService.watch(sample -> runOnUiThread(() -> {
+            if (watch != null && TunnelService.localAddress() != null) screen.sample(sample);
+        }));
     }
 
     @Override protected void onStop() {
+        if (watch != null) {
+            watch.cancel(false);
+            watch = null;
+        }
         prefs.unregisterOnSharedPreferenceChangeListener(this);
         super.onStop();
     }
@@ -121,42 +120,30 @@ public final class MainActivity extends Activity implements SharedPreferences.On
 
     private void render() {
         boolean signedIn = prefs.contains("session");
-        boolean active = TunnelService.isActive();
-        String code = prefs.getString("code", "");
-        account.setVisibility(signedIn ? View.VISIBLE : View.GONE);
-        account.setText(prefs.getString("username", "") + (code.isEmpty() ? "" : " · " + code.substring(0, 8)));
-        login.setVisibility(signedIn ? View.GONE : View.VISIBLE);
-        management.setVisibility(signedIn ? View.VISIBLE : View.GONE);
-        username.setEnabled(!busy);
-        password.setEnabled(!busy);
-        submit.setEnabled(!busy);
-        connect.setVisibility(code.isEmpty() ? View.GONE : View.VISIBLE);
-        connect.setEnabled(!busy);
-        connect.setText(active ? "断开" : "连接");
-        select.setEnabled(!busy && !active);
-        logout.setEnabled(!busy);
-        String hint = signedIn ? "请选择组网" : "请使用服务端账号登录";
-        if (!active && prefs.getBoolean("resume", false)) hint = "组网已中断，请重新连接";
-        else hint = prefs.getString("status", hint);
-        status.setText(busy ? "正在获取组网…" : hint);
+        String hint = prefs.getString("status", signedIn ? "请选择组网" : "");
+        if (!TunnelService.isActive() && prefs.getBoolean("resume", false)) {
+            hint = "组网已中断，请重新连接";
+        }
+        screen.render(signedIn, busy, prefs.getString("code", ""), busy ? "正在获取组网…" : hint);
     }
 
-    private void loadNetworks() {
+    void loadNetworks() {
         if (busy || TunnelService.isActive()) return;
         String saved = prefs.getString("session", null);
         String user = username.getText().toString().trim();
         String secret = password.getText().toString();
         if (saved == null && (user.isEmpty() || secret.isEmpty())) {
-            status.setText("请输入用户名和密码");
+            screen.message("请输入用户名和密码");
             return;
         }
+        getSystemService(InputMethodManager.class).hideSoftInputFromWindow(password.getWindowToken(), 0);
         busy = true;
         render();
         new Thread(() -> {
             String session = saved;
             try {
                 if (session == null) session = NetworkApi.login(user, secret);
-                String[] codes = NetworkApi.networks(session);
+                String[] codes = NetworkApi.networks(session, saved == null || !prefs.contains("code"));
                 String created = saved == null ? session : null;
                 runOnUiThread(() -> signedIn(user, created, codes));
             } catch (SecurityException | IOException error) {
@@ -188,7 +175,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
             password.setText("");
         }
         render();
-        status.setText(message);
+        screen.message(message);
     }
 
     private void choose(String[] codes) {
@@ -197,8 +184,10 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         } else if (codes.length == 1) {
             select(codes[0]);
         } else {
+            String[] names = codes.clone();
+            for (int i = 0; i < codes.length; i++) names[i] = NetworkApi.networkName(codes[i]);
             new AlertDialog.Builder(this).setTitle("选择组网")
-                    .setItems(codes, (dialog, index) -> select(codes[index])).show();
+                    .setItems(names, (dialog, index) -> select(codes[index])).show();
         }
     }
 
@@ -215,7 +204,7 @@ public final class MainActivity extends Activity implements SharedPreferences.On
         if (session != null) new Thread(() -> NetworkApi.logout(session)).start();
     }
 
-    private void toggle() {
+    void toggle() {
         if (TunnelService.isActive()) {
             startService(new Intent(this, TunnelService.class).setAction(TunnelService.DISCONNECT));
             return;

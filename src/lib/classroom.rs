@@ -24,6 +24,49 @@ pub enum Member<'a> {
     Student(&'a str),
 }
 
+#[cfg(feature = "mobile")]
+#[derive(Deserialize)]
+struct Management {
+    network: String,
+    relay: String,
+    cidr: String,
+    key: String,
+}
+
+#[cfg(feature = "mobile")]
+impl Management {
+    fn config(&self) -> io::Result<String> {
+        let subnet = self.cidr.strip_suffix("/24").and_then(|ip| ip.parse::<Ipv4Addr>().ok());
+        if !subnet.is_some_and(|ip| ip.is_private() && ip.octets()[3] == 0)
+            || !valid_relay(&self.relay)
+            || self.network.trim().is_empty()
+            || self.key.is_empty()
+        {
+            return Err(invalid("管理网络配置无效"));
+        }
+        // Only construct a client profile. Never import desktop IP, RPC or forwarding rules.
+        let config = toml::toml! {
+            hostname = (mobile_hostname())
+            dhcp = (self.cidr.as_str())
+            listeners = ["tcp://0.0.0.0:0", "udp://0.0.0.0:0"]
+            [network_identity]
+            network_name = (self.network.as_str())
+            network_secret = (self.key.as_str())
+            [[peer]]
+            uri = (self.relay.as_str())
+            [flags]
+            bind_device = false
+            disable_upnp = true
+            relay_network_whitelist = ""
+        };
+        Ok(config.to_string())
+    }
+}
+
+fn mobile_hostname() -> String {
+    format!("mobile-{}", &Uuid::new_v4().simple().to_string()[..8])
+}
+
 #[derive(Deserialize)]
 pub struct Access {
     pub code: String,
@@ -69,7 +112,7 @@ impl Access {
         let hostname = match device {
             Device::Teacher => TEACHER.into(),
             Device::Student => format!("{STUDENT}{}", &Uuid::new_v4().simple().to_string()[..8]),
-            Device::Mobile => format!("mobile-{}", &Uuid::new_v4().simple().to_string()[..8]),
+            Device::Mobile => mobile_hostname(),
         };
         let bind = device != Device::Mobile && !loopback_relay(&self.relay);
         let mut config = toml::toml! {

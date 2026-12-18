@@ -45,6 +45,16 @@ pub fn credentials(cli: Command, rpc: SocketAddr) -> io::Result<Vec<Credential>>
         .map_err(|_| io::Error::other("无法识别授权列表；多实例时请指定实例"))
 }
 
+pub fn speed(rate: Option<f64>) -> String {
+    match rate {
+        Some(n) if n >= 1e9 => format!("{:.1} GB/s", n / 1e9),
+        Some(n) if n >= 1e6 => format!("{:.1} MB/s", n / 1e6),
+        Some(n) if n >= 1e3 => format!("{:.1} kB/s", n / 1e3),
+        Some(n) => format!("{n:.0} B/s"),
+        None => "—".into(),
+    }
+}
+
 /// Upload and download in bytes per second. Missing counters are not zero traffic.
 pub type Rates = (Option<f64>, Option<f64>);
 pub type PeerRates = std::collections::HashMap<u32, Rates>;

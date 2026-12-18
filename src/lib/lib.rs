@@ -23,7 +23,7 @@ use serde_json::Value;
 const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_OUTPUT: u64 = 4 * 1024 * 1024;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Peer {
     pub id: Option<u32>,
     pub hostname: String,

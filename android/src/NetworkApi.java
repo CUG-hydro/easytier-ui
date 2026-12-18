@@ -9,6 +9,10 @@ final class NetworkApi {
 
     private static native String request(String operation, String value, String argument) throws IOException;
 
+    static String peers(String snapshot, boolean reset) throws IOException {
+        return request("peers", snapshot, reset ? "reset" : "");
+    }
+
     static String login(String user, String password) throws IOException {
         String token = request("login", user, password);
         try {
@@ -19,8 +23,12 @@ final class NetworkApi {
         }
     }
 
-    static String[] networks(String session) throws IOException {
-        String ids = request("list", SessionKey.open(session), "");
+    static String networkName(String code) {
+        return "management".equals(code) ? "管理网络" : code;
+    }
+
+    static String[] networks(String session, boolean useDefault) throws IOException {
+        String ids = request("list", SessionKey.open(session), useDefault ? "default" : "");
         return ids.isEmpty() ? new String[0] : ids.split("\n");
     }
 

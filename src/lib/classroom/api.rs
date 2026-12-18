@@ -12,6 +12,22 @@ use ureq::{Agent, Error};
 use url::{Host, Url};
 use zeroize::Zeroizing;
 
+#[derive(serde::Deserialize)]
+struct Networks {
+    courses: Option<Vec<String>>,
+    #[cfg(feature = "mobile")]
+    #[serde(default)]
+    management: bool,
+}
+
+impl Networks {
+    fn courses(self) -> io::Result<Vec<String>> {
+        let mut codes = self.courses.ok_or_else(|| io::Error::other("课堂组网暂不可用"))?;
+        codes.retain(|code| valid_code(code));
+        Ok(codes)
+    }
+}
+
 pub const CONFIG_FILE: &str = "classroom-api.txt";
 
 pub struct Client {
@@ -58,11 +74,20 @@ impl Client {
     }
 
     #[cfg(feature = "mobile")]
-    pub(crate) fn mobile_login(&self, number: &str, password: &str) -> io::Result<Zeroizing<String>> {
+    pub(crate) fn mobile_login(
+        &self,
+        number: &str,
+        password: &str,
+    ) -> io::Result<Zeroizing<String>> {
         self.sign_in(number, password, true)
     }
 
-    fn sign_in(&self, number: &str, password: &str, remember_mobile: bool) -> io::Result<Zeroizing<String>> {
+    fn sign_in(
+        &self,
+        number: &str,
+        password: &str,
+        remember_mobile: bool,
+    ) -> io::Result<Zeroizing<String>> {
         #[derive(serde::Deserialize)]
         struct Session {
             token: String,
@@ -89,12 +114,34 @@ impl Client {
     }
 
     pub fn list(&self, token: &str) -> io::Result<Vec<String>> {
-        #[derive(serde::Deserialize)]
-        struct Courses {
-            courses: Vec<String>,
+        self.request::<Networks>("/courses", Some(token), None)?.courses()
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn mobile_networks(
+        &self,
+        token: &str,
+        use_default: bool,
+    ) -> io::Result<Vec<String>> {
+        let result: Networks = self.request("/courses", Some(token), None)?;
+        if !result.management {
+            return result.courses();
         }
-        let result: Courses = self.request("/courses", Some(token), None)?;
-        Ok(result.courses.into_iter().filter(|code| valid_code(code)).collect())
+        let mut codes = vec!["management".into()];
+        if !use_default && result.courses.is_some() {
+            codes.extend(result.courses()?);
+        }
+        Ok(codes)
+    }
+
+    #[cfg(feature = "mobile")]
+    pub(crate) fn mobile_profile(&self, code: &str, token: &str) -> io::Result<String> {
+        if code != "management" {
+            return self.teach(code, token)?.mobile_profile();
+        }
+        let profile: super::Management =
+            self.request("/teach", Some(token), Some(json!({"code": code})))?;
+        profile.config()
     }
 
     pub fn create(&self, token: &str, password: &str) -> io::Result<String> {

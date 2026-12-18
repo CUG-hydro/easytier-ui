@@ -21,7 +21,11 @@ import java.io.FileNotFoundException;
 import java.io.IOException;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Consumer;
+import org.json.JSONException;
+import org.json.JSONObject;
 
 public final class TunnelService extends Service implements ServiceConnection {
     static final String CONNECT = "connect";
@@ -34,7 +38,9 @@ public final class TunnelService extends Service implements ServiceConnection {
     private VpnEndpoint vpn;
     private boolean bound;
     private ParcelFileDescriptor tun;
-    private String address;
+    private volatile String address;
+    private volatile long connectedAt;
+    private boolean firstSample = true;
     private int retrySeconds = 2;
     private boolean started;
     private String session, code;
@@ -42,6 +48,33 @@ public final class TunnelService extends Service implements ServiceConnection {
 
     static boolean isActive() {
         return current != null;
+    }
+
+    static String localAddress() {
+        TunnelService service = current;
+        return service == null ? null : service.address;
+    }
+
+    static long connectedAt() {
+        TunnelService service = current;
+        return service == null ? 0 : service.connectedAt;
+    }
+
+    // Visible dashboard only. A missing measurement must never restart a working VPN.
+    static ScheduledFuture<?> watch(Consumer<JSONObject> listener) {
+        return worker.scheduleWithFixedDelay(() -> {
+            TunnelService service = current;
+            if (service == null || service.address == null) return;
+            try {
+                String raw = EasyTierJNI.collectNetworkInfos(1);
+                JSONObject sample = new JSONObject(NetworkApi.peers(raw, service.firstSample));
+                service.firstSample = false;
+                if (current == service) listener.accept(sample);
+            } catch (IOException | JSONException | RuntimeException error) {
+                service.firstSample = true;
+                if (current == service) listener.accept(null);
+            }
+        }, 0, 2, TimeUnit.SECONDS);
     }
 
     @Override public void onCreate() {
@@ -54,7 +87,7 @@ public final class TunnelService extends Service implements ServiceConnection {
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
         String action = intent == null ? null : intent.getAction();
         if (DISCONNECT.equals(action)) {
-            disconnect("已断开");
+            disconnect("点击右侧开关重新连接");
             return START_NOT_STICKY;
         }
         if (current == this) return START_STICKY;
@@ -163,7 +196,9 @@ public final class TunnelService extends Service implements ServiceConnection {
         tun = device;
         try {
             check(EasyTierJNI.setTunFd(state.instance, device.getFd()));
+            connectedAt = SystemClock.elapsedRealtime();
             address = next;
+            firstSample = true;
         } finally {
             if (previous != null) previous.close();
         }
