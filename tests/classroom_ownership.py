@@ -1,3 +1,4 @@
+import json
 import os
 import sqlite3
 import tempfile
@@ -7,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 import classroom_server as fixture
-from server.classroom import Classroom, Passwords, configured_users, serve
+from server.classroom import ApiError, Classroom, Passwords, configured_users, load_management, serve
 from server.users import Users
 
 
@@ -72,6 +73,47 @@ class OwnershipTest(unittest.TestCase):
         self.assertEqual(self.request("POST", "/teacher/login", credentials)[0], 401)
         credentials["password"] = "replacement"
         self.assertEqual(self.request("POST", "/close", course, login())[0], 200)
+
+    def test_management_is_scoped_to_one_teachers_mobile_session(self):
+        profile = {"network": "private", "key": "private-test-key", "cidr": "10.44.77.0/24",
+                   "relay": "tcp://127.0.0.1:11010"}
+        path = self.db_path.with_name("management.json")
+        path.write_text(json.dumps(dict(profile, teacher_number="001", ipv4="10.44.77.2/24")))
+        path.chmod(0o644)
+        with self.assertRaises(SystemExit):
+            load_management(path, self.users)
+        path.chmod(0o600)
+        for bad in ({"cidr": "8.8.8.0/24"}, {"cidr": "10.44.77.1/24"}, {"relay": "udp://127.0.0.1:11010"}):
+            path.write_text(json.dumps({**profile, "teacher_number": "001", **bad}))
+            with self.assertRaises(SystemExit):
+                load_management(path, self.users)
+        path.write_text(json.dumps(dict(profile, teacher_number="001", ipv4="10.44.77.2/24")))
+        self.server.management = load_management(path, self.users)
+
+        def login(number, mobile=True):
+            body = {"number": number, "password": "mobile-pass", "remember_mobile": mobile}
+            return self.request("POST", "/teacher/login", body)[1]["token"]
+
+        for user in (self.alice, self.bob):
+            self.users.set_password(user["id"], "mobile-pass")
+        phone = login("001")
+        body = {"code": "management"}
+        for token in (login("002"), login("001", False), self.alice["token"], fixture.TOKEN):
+            self.assertEqual(self.request("GET", "/courses", token=token), (200, {"courses": []}))
+            self.assertEqual(self.request("POST", "/teach", body, token), (403, {}))
+        self.assertEqual(self.request("POST", "/teach", body), (401, {}))
+        self.assertNotEqual(self.request("POST", "/join", body)[0], 200)
+        self.assertEqual(self.request("GET", "/courses", token=phone),
+                         (200, {"courses": [], "management": True}))
+        with patch.object(self.web, "call", side_effect=ApiError(503)):
+            self.assertEqual(self.request("GET", "/courses", token=phone),
+                             (200, {"courses": None, "management": True}))
+            self.assertEqual(self.request("POST", "/teach", body, phone), (200, profile))
+        self.server.management = None
+        self.assertEqual(self.request("POST", "/teach", body, phone), (403, {}))
+        self.server.management = load_management(path, self.users)
+        self.users.forget_mobile(phone)
+        self.assertEqual(self.request("POST", "/teach", body, phone), (401, {}))
 
     def test_mobile_login_persists_but_cannot_manage_courses(self):
         uid = self.alice["id"]

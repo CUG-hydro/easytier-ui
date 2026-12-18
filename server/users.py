@@ -4,6 +4,7 @@ import os
 import re
 import secrets
 import sqlite3
+import time
 from pathlib import Path
 
 if __package__:
@@ -78,6 +79,15 @@ class Users:
             for column in ("nonce", "password_salt", "password_digest", "session_version"):
                 if column not in columns:
                     self.db.execute(f"ALTER TABLE users ADD COLUMN {column} BLOB")
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(mobile_sessions)")}
+            if "session_id" not in columns:
+                self.db.execute("ALTER TABLE mobile_sessions ADD COLUMN session_id TEXT")
+                self.db.execute("ALTER TABLE mobile_sessions ADD COLUMN created_at INTEGER")
+                self.db.execute("ALTER TABLE mobile_sessions ADD COLUMN last_seen INTEGER")
+            # Keep pre-upgrade logins valid without exposing their token digests to admins.
+            self.db.execute(
+                "UPDATE mobile_sessions SET session_id = lower(hex(randomblob(12))) WHERE session_id IS NULL"
+            )
 
     def close(self) -> None:
         self.db.close()
@@ -182,20 +192,46 @@ class Users:
 
     def remember_mobile(self, token: str, teacher_id: int, version: bytes) -> None:
         self.db.execute(
-            "INSERT INTO mobile_sessions (digest, teacher_id, version) VALUES (?, ?, ?)",
-            (_digest(token), teacher_id, version),
+            """INSERT INTO mobile_sessions (digest, teacher_id, version, session_id, created_at)
+               VALUES (?, ?, ?, ?, ?)""",
+            (_digest(token), teacher_id, version, secrets.token_hex(12), int(time.time())),
         )
 
     def mobile_owner(self, token: str) -> int | None:
         if not re.fullmatch(r"[0-9a-f]{64}", token):
             return None
+        digest = _digest(token)
         row = self.db.execute(
-            """SELECT u.id FROM mobile_sessions s JOIN users u ON u.id = s.teacher_id
+            """SELECT u.id, s.last_seen FROM mobile_sessions s JOIN users u ON u.id = s.teacher_id
                WHERE s.digest = ? AND u.session_version = s.version
                  AND u.enabled = 1 AND u.role = 'teacher'""",
-            (_digest(token),),
+            (digest,),
         ).fetchone()
-        return row[0] if row else None
+        if not row:
+            return None
+        teacher_id, last_seen = row
+        now = int(time.time())
+        if last_seen is None or now - last_seen >= 60:
+            self.db.execute("UPDATE mobile_sessions SET last_seen = ? WHERE digest = ?", (now, digest))
+        return teacher_id
+
+    def mobile_sessions(self, teacher_id: int) -> list[dict]:
+        rows = self.db.execute(
+            """SELECT s.session_id, s.created_at, s.last_seen
+               FROM mobile_sessions s JOIN users u ON u.id = s.teacher_id
+               WHERE u.id = ? AND u.session_version = s.version AND u.enabled = 1 AND u.role = 'teacher'
+               ORDER BY coalesce(s.last_seen, s.created_at) DESC, s.rowid DESC""",
+            (_id(teacher_id),),
+        )
+        return [dict(id=sid, created_at=created, last_seen=seen) for sid, created, seen in rows]
+
+    def revoke_mobile(self, teacher_id: int, session_id: str) -> None:
+        if not isinstance(session_id, str) or not re.fullmatch(r"[0-9a-f]{24}", session_id):
+            raise ValueError("invalid mobile session")
+        self.db.execute(
+            "DELETE FROM mobile_sessions WHERE teacher_id = ? AND session_id = ?",
+            (_id(teacher_id), session_id),
+        )
 
     def forget_mobile(self, token: str) -> None:
         if re.fullmatch(r"[0-9a-f]{64}", token):

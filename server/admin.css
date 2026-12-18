@@ -51,6 +51,15 @@ button:hover { background: #eef5f4; }
 #login h1 { margin-top: 24px; }
 #login button { width: 100%; margin-top: 24px; }
 dialog::backdrop { background: #102c3890; }
+#mobile-list > div {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  border-top: 1px solid var(--line);
+  padding: 12px 0;
+}
+#mobile-user { overflow-wrap: anywhere; }
 .controls, .actions { display: flex; justify-content: flex-end; gap: 10px; }
 .actions { margin-top: 24px; }
 #recipient, #teacher-name { overflow-wrap: anywhere; font-weight: 600; color: inherit; }

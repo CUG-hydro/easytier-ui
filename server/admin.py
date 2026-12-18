@@ -34,6 +34,10 @@ def change(users, path, body):
     if path == "/api/teacher-password":
         users.set_password(body["id"], teacher_password(body))
         return {}
+    if path in ("/api/mobile-sessions", "/api/revoke-mobile"):
+        if path == "/api/revoke-mobile":
+            users.revoke_mobile(body["id"], body["session"])
+        return {"sessions": users.mobile_sessions(body["id"])}
     if path == "/api/students":
         return {"users": users.import_students(body["students"])}
     if path == "/api/token":
@@ -97,7 +101,7 @@ class Handler(BaseHTTPRequestHandler):
         auth.require(token)
         if self.path not in (
             "/api/users", "/api/students", "/api/enabled", "/api/rotate", "/api/token",
-            "/api/teacher-password",
+            "/api/teacher-password", "/api/mobile-sessions", "/api/revoke-mobile",
         ):
             raise AuthError(404, "接口不存在")
         if self.command == "GET":

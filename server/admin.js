@@ -24,6 +24,7 @@ function logout() {
   $("password-form").reset();
   $("teacher-dialog").close();
   $("teacher-form").reset();
+  $("mobile-dialog").close();
   users = [];
   $("workspace").hidden = true;
   $("notice").textContent = "";
@@ -42,6 +43,7 @@ function logout() {
 function activePanel() {
   if ($("password-dialog").open) return $("password-form");
   if ($("teacher-dialog").open) return $("teacher-form");
+  if ($("mobile-dialog").open) return $("mobile-dialog");
   if (!$("login").hidden) return $("login");
   return $("editor").open ? $("create") : $("roster");
 }
@@ -118,6 +120,51 @@ function action(label, handle) {
   return button;
 }
 
+function mobileTime(label, seconds) {
+  const line = document.createElement("small");
+  line.textContent = label + (seconds ? new Date(seconds * 1000).toLocaleString() : "暂无记录");
+  return line;
+}
+
+function mobileRow(session, revoke) {
+  const row = document.createElement("div");
+  const info = document.createElement("span");
+  const label = "登录编号 " + session.id.slice(0, 8);
+  info.append(label, mobileTime("登录：", session.created_at), mobileTime("最近访问：", session.last_seen));
+  row.append(info, action("注销", () => revoke(session.id, label)));
+  return row;
+}
+
+function openMobileSessions(user) {
+  const dialog = $("mobile-dialog");
+  const list = $("mobile-list");
+  const owner = `${user.name}（${user.number}）`;
+  $("mobile-user").textContent = owner;
+  dialog.showModal();
+
+  function renderSessions({ sessions }) {
+    if (!dialog.open) return;
+    list.replaceChildren(...sessions.map(session => mobileRow(session, revoke)));
+    if (!sessions.length) list.textContent = "暂无有效的手机登录凭证";
+  }
+
+  function revoke(session, label) {
+    if (!confirm(`注销 ${owner} 的手机凭证（${label}）？其他登录不受影响。`)) return;
+    request("revoke-mobile", { id: user.id, session }, renderSessions);
+  }
+
+  const refresh = () => request("mobile-sessions", { id: user.id }, renderSessions);
+  $("mobile-refresh").onclick = refresh;
+  refresh();
+}
+
+$("mobile-close").onclick = () => $("mobile-dialog").close();
+$("mobile-dialog").onclose = () => {
+  $("mobile-list").replaceChildren();
+  $("mobile-user").textContent = "";
+  $("mobile-refresh").onclick = null;
+};
+
 function userActions(user) {
   const enabled = action(user.enabled ? "禁用" : "启用", () => toggle(user));
   if (user.role !== "teacher") return [enabled];
@@ -127,6 +174,7 @@ function userActions(user) {
   summary.textContent = "更多操作";
   more.append(
     summary, enabled,
+    action("手机登录", () => openMobileSessions(user)),
     action("复制令牌", () => copyToken(user)),
     action("重置令牌", () => rotate(user))
   );

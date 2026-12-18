@@ -8,12 +8,14 @@ import json
 import os
 import secrets
 import sqlite3
+import stat
 import threading
 import time
 import uuid
 from contextlib import closing, nullcontext
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPCookieProcessor, Request, build_opener
 
 PREFIX = "etui-class-"
@@ -321,6 +323,42 @@ class TeacherSessions:
         return teacher_id
 
 
+def load_management(path, users):
+    """Bind one private network to an explicit teacher, never to the teacher role."""
+    if not path:
+        return None
+    if users is None:
+        raise SystemExit("Management network requires a teacher database")
+    with open(path, "rb") as source:
+        info = os.fstat(source.fileno())
+        if not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid() or info.st_mode & 0o077:
+            raise SystemExit("Management file must be private to the service user (0600)")
+        data = json.load(source)
+    number = data.get("teacher_number")
+    owner = next((u for u in users.list_users() if u["role"] == "teacher" and u["number"] == number), None)
+    if not owner:
+        raise SystemExit("Management teacher not found")
+    fields = ("network", "relay", "cidr", "key")
+    if not all(isinstance(data.get(k), str) and data[k].strip() for k in fields):
+        raise SystemExit("Incomplete management network")
+    try:
+        net = ipaddress.IPv4Network(data["cidr"], strict=True)
+        relay = urlsplit(data["relay"])
+        port = relay.port
+    except ValueError as error:
+        raise SystemExit("Invalid management network") from error
+    if (
+        not net.is_private
+        or net.prefixlen != 24
+        or relay.scheme != "tcp"
+        or not relay.hostname
+        or not port
+        or any((relay.username, relay.password, relay.path, relay.query, relay.fragment))
+    ):
+        raise SystemExit("Invalid management network")
+    return owner["id"], {k: data[k] for k in fields}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         # Course codes and authorization headers must not be logged.
@@ -339,15 +377,18 @@ class Handler(BaseHTTPRequestHandler):
     def authenticate(self, users, route):
         auth = self.headers.get("Authorization", "")
         if hmac.compare_digest(auth.encode(), self.server.teacher_auth):
-            return None
+            return None, None
         if users is not None and auth.startswith("Bearer "):
             token = auth.removeprefix("Bearer ")
             teacher_id = self.server.sessions.teacher_id(token) or users.teacher_id(token)
-            # Persistent phone credentials cannot create or close courses.
-            if teacher_id is None and route in (("GET", "/courses"), ("POST", "/teach")):
-                teacher_id = users.mobile_owner(token)
             if teacher_id is not None:
-                return teacher_id
+                return teacher_id, None
+            # Only a live phone credential can receive a management network.
+            if route in (("GET", "/courses"), ("POST", "/teach")):
+                teacher_id = users.mobile_owner(token)
+                if teacher_id is not None:
+                    grant = self.server.management
+                    return teacher_id, grant[1] if grant and grant[0] == teacher_id else None
         raise ApiError(401)
 
     def dispatch(self):
@@ -364,20 +405,33 @@ class Handler(BaseHTTPRequestHandler):
                 token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                 self.server.sessions.logout(token)
                 return {}
-            teacher_id = None if public else self.authenticate(app.users, route)
+            teacher_id, management = (None, None) if public else self.authenticate(app.users, route)
             if body is None:
                 raise ApiError(400)
-            return self.route(app, route, body, teacher_id)
+            return self.route(app, route, body, teacher_id, management)
 
-    def route(self, app, route, body, teacher_id):
+    def route(self, app, route, body, teacher_id, management):
         code = body.get("code")
         match route:
             case ("GET", "/courses"):
-                return app.list(teacher_id)
+                if not management:
+                    return app.list(teacher_id)
+                # The private network does not depend on the classroom gateway.
+                try:
+                    result = app.list(teacher_id)
+                except ApiError as error:
+                    if error.status < 500:
+                        raise
+                    result = {"courses": None}
+                return {**result, "management": True}
             case ("POST", "/courses"):
                 return app.create(teacher_id=teacher_id)
             case ("POST", "/courses/protected"):
                 return app.create(password_text(body.get("password"), minimum=8), teacher_id)
+            case ("POST", "/teach") if code == "management":
+                if not management:
+                    raise ApiError(403)
+                return management
             case ("POST", "/teach"):
                 return app.access(code, teacher=True, teacher_id=teacher_id)
             case ("POST", "/join"):
@@ -418,8 +472,9 @@ class ClassroomServer(ThreadingHTTPServer):
     request_queue_size = 64
 
 
-def serve(address, classroom, token):
+def serve(address, classroom, token, management=None):
     server = ClassroomServer(address, Handler)
+    server.management = management
     server.classroom = classroom
     server.sessions = TeacherSessions(classroom.users)
     server.teacher_auth = f"Bearer {token}".encode()
@@ -452,7 +507,8 @@ def main():
     address = ("127.0.0.1", int(os.getenv("CLASSROOM_PORT", "17452")))
     password_db = os.getenv("CLASSROOM_PASSWORD_DB", "classroom-passwords.db")
     with closing(Passwords(password_db)) as passwords, configured_users() as users:
-        with serve(address, Classroom(web, passwords, users), token) as server:
+        management = load_management(os.getenv("CLASSROOM_MANAGEMENT_FILE"), users)
+        with serve(address, Classroom(web, passwords, users), token, management) as server:
             server.serve_forever()
 
 

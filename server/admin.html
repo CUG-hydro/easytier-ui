@@ -92,6 +92,18 @@
     </form>
   </dialog>
 
+  <dialog id="mobile-dialog" aria-labelledby="mobile-title">
+    <h2 id="mobile-title">手机登录管理</h2>
+    <p id="mobile-user"></p>
+    <p>每条记录代表一次登录。最近访问时间每分钟最多更新一次，不代表当前在线。注销后，手机下次检查权限时会断开。</p>
+    <div id="mobile-list"></div>
+    <p role="alert"></p>
+    <div class="actions">
+      <button id="mobile-refresh">刷新</button>
+      <button id="mobile-close">关闭</button>
+    </div>
+  </dialog>
+
   <dialog id="editor" aria-labelledby="editor-title">
     <form id="create" autocomplete="off">
       <h2 id="editor-title">添加用户</h2>

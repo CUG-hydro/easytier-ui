@@ -33,6 +33,29 @@ class UsersTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.users.create("student", "001", "重号")
 
+    def test_existing_mobile_login_survives_schema_upgrade(self):
+        teacher = self.users.create("teacher", "001", "张老师", "teacher-pass")
+        uid, version = self.users.authenticate("001", "teacher-pass")
+        self.assertEqual(teacher["id"], uid)
+        token = "a" * 64
+        self.users.db.executescript("""
+            DROP TABLE mobile_sessions;
+            CREATE TABLE mobile_sessions (digest BLOB PRIMARY KEY, teacher_id INTEGER, version BLOB);
+        """)
+        self.users.db.execute("INSERT INTO mobile_sessions VALUES (?, ?, ?)",
+                              (hashlib.sha256(token.encode()).digest(), uid, version))
+        upgraded = self.connect()
+        session, = upgraded.mobile_sessions(uid)
+        self.assertIsNone(session["created_at"])
+        self.assertIsNone(session["last_seen"])
+        self.assertEqual(self.connect().mobile_sessions(uid), [session])
+        with patch("server.users.time.time", side_effect=[100, 110, 160]):
+            for expected in (100, 100, 160):
+                self.assertEqual(upgraded.mobile_owner(token), uid)
+                self.assertEqual(upgraded.mobile_sessions(uid)[0]["last_seen"], expected)
+        upgraded.revoke_mobile(uid, session["id"])
+        self.assertIsNone(upgraded.mobile_owner(token))
+
     def test_teacher_token_survives_restart_and_requires_original_key(self):
         teacher = self.users.create("teacher", "001", "张老师")
         uid, token = teacher["id"], teacher["token"]

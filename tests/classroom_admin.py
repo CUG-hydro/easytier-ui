@@ -8,6 +8,7 @@ from unittest.mock import patch
 
 from server.admin import serve
 from server.admin_auth import AdminAuth
+from server.classroom import TeacherSessions
 from server.users import Users
 
 PASSWORD = "独立的管理员密码 123"
@@ -145,6 +146,40 @@ class AdminTest(AdminServerTest):
             self.assertEqual(self.request("/api/enabled", change), (200, {}))
             self.assertEqual(classroom.teacher_id(rotated["token"]), user_id if enabled else None)
             self.assertEqual(self.request("/api/token", {"id": user_id}), (200, rotated))
+
+    def test_revoke_one_mobile_login_across_services(self):
+        classroom = Users(self.path)
+        self.addCleanup(classroom.close)
+        sessions = TeacherSessions(classroom)
+        uid = self.request("/api/users", TEACHER)[1]["id"]
+        other = self.request("/api/users", dict(TEACHER, number="T02"))[1]["id"]
+        desktop = sessions.login(TEACHER, "local")["token"]
+        credentials = dict(TEACHER, remember_mobile=True)
+        phone = sessions.login(credentials, "local")["token"]
+        tablet = sessions.login(credentials, "local")["token"]
+        listing, revoke = "/api/mobile-sessions", "/api/revoke-mobile"
+        self.assertEqual(self.request(listing, {"id": uid}, token=phone)[0], 401)
+        self.assertEqual(self.request(listing, {"id": other}), (200, {"sessions": []}))
+        self.assertEqual(classroom.mobile_owner(phone), uid)
+        status, result = self.request(listing, {"id": uid})
+        self.assertEqual(status, 200)
+        records = result["sessions"]
+        self.assertEqual(len(records), 2)
+        active = next(s for s in records if s["last_seen"] is not None)
+        self.assertEqual(set(active), {"id", "created_at", "last_seen"})
+        self.assertRegex(active["id"], r"^[0-9a-f]{24}$")
+        target = {"id": uid, "session": active["id"]}
+        self.assertEqual(self.request(revoke, target, token="")[0], 401)
+        self.assertEqual(self.request(revoke, dict(target, session=phone))[0], 400)
+        self.assertEqual(self.request(revoke, dict(target, id=other)), (200, {"sessions": []}))
+        self.assertEqual(classroom.mobile_owner(phone), uid)
+        records.remove(active)
+        self.assertEqual(self.request(revoke, target), (200, {"sessions": records}))
+        self.assertIsNone(classroom.mobile_owner(phone))
+        self.assertEqual(classroom.mobile_owner(tablet), uid)
+        self.assertEqual(sessions.teacher_id(desktop), uid)
+        classroom.set_password(uid, "replacement-pass")
+        self.assertEqual(self.request(listing, {"id": uid}), (200, {"sessions": []}))
 
     def test_set_password_for_existing_teacher_without_changing_ownership(self):
         for password in (None, "", "short", " " * 8):
