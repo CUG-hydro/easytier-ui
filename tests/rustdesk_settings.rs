@@ -27,11 +27,13 @@ fn summarizes_status_for_the_settings_overview() {
         (Some(Err(io::Error::other("无法读取配置"))), "当前状态：未知"),
     ] {
         let rustdesk = RustDesk { result, ..Default::default() };
+        let mut panel = super::super::Panel { rustdesk, ..Default::default() };
         let output = render_ui(&egui::Context::default(), egui::RawInput::default(), |ui| {
             egui::CentralPanel::default().show(ui, |ui| {
-                super::super::overview(ui, &rustdesk, &mut startup, &mut None);
+                super::super::overview(ui, &mut panel, &mut startup, None);
             });
         });
+        assert!(has_label(&output, "开机自启并连接组网"));
         assert!(has_label(&output, status));
     }
 }

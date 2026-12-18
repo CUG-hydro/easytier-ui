@@ -431,9 +431,16 @@ impl Desktop {
     fn unlock_admin(&mut self) {
         self.admin_unlocked = true;
         self.page = Page::Admin;
+        // Login startup may already have connected, or failed on the pinned profile.
+        if self.app.selected.is_none() && self.app.error.is_none() {
+            self.load_network(self.app.bundled_profile.is_some());
+        }
+    }
+
+    fn load_network(&mut self, connect: bool) {
         let result = (|| {
             self.app.load_profile(self.startup_profile.take())?;
-            if self.app.bundled_profile.is_some() {
+            if connect {
                 self.app.connect()?;
             }
             Ok::<_, io::Error>(())
@@ -474,17 +481,23 @@ impl Desktop {
             } else {
                 Page::Locked(unlock::Form::default())
             };
+        } else {
+            return;
         }
+        ui.ctx().request_discard("update selected tab with page content");
     }
 
     fn show(&mut self, ui: &mut egui::Ui) {
         self.menu(ui);
         match &mut self.page {
-            Page::Classroom => {
-                fit_window(ui.ctx(), &mut self.app.fitted_height, None, self.app.window.height);
-                self.classroom.show(ui, &mut self.app.connection);
-            }
+            Page::Classroom => self.classroom.show(ui, &mut self.app.connection),
             Page::Locked(unlock) => {
+                if let Err(err) = self.app.connection.poll() {
+                    self.app.error = Some(err.to_string());
+                }
+                if let Some(delay) = connection_poll_delay(self.app.connection.status()) {
+                    ui.ctx().request_repaint_after(delay);
+                }
                 if unlock.show(ui, &mut self.login) {
                     self.unlock_admin();
                     ui.ctx().request_repaint();
@@ -493,7 +506,8 @@ impl Desktop {
             Page::Admin => {
                 self.app.show(ui, &mut self.settings);
                 if let Ok(login) = &self.login {
-                    self.settings.show(ui.ctx(), login, &mut self.startup);
+                    let profile = self.app.selected.as_ref().map(|(path, _)| path.as_path());
+                    self.settings.show(ui.ctx(), login, &mut self.startup, profile);
                 }
             }
         }
@@ -507,9 +521,15 @@ impl Desktop {
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let size = ui.ctx().content_rect().size();
-        if !fixed_window(ui.ctx()) && (self.app.fitted_height.is_some() || size.y >= SETUP_HEIGHT) {
+        if !fixed_window(ui.ctx()) {
             let previous = self.last_height.replace(size.y);
-            self.app.window.resized(size.x, size.y, previous, self.app.fitted_height);
+            let fitted = match self.page {
+                Page::Admin => self.app.fitted_height,
+                _ => None,
+            };
+            if fitted.is_some() || size.y >= SETUP_HEIGHT {
+                self.app.window.resized(size.x, size.y, previous, fitted);
+            }
         }
         self.show(ui);
     }
@@ -527,14 +547,17 @@ fn profile_dialog() -> rfd::FileDialog {
     rfd::FileDialog::new().add_filter("EasyTier TOML", &["toml"])
 }
 
-fn profile_argument() -> io::Result<Option<PathBuf>> {
+fn profile_argument() -> io::Result<(Option<PathBuf>, bool)> {
     let mut args = env::args_os().skip(1);
     match (args.next(), args.next(), args.next()) {
-        (None, None, None) => Ok(None),
-        (Some(flag), Some(path), None) if flag == "--profile" => Ok(Some(path.into())),
-        _ => {
-            Err(io::Error::new(io::ErrorKind::InvalidInput, "用法：easytier-ui [--profile <TOML>]"))
+        (None, None, None) => Ok((None, false)),
+        (Some(flag), Some(path), None) if flag == "--profile" || flag == "--auto-connect" => {
+            Ok((Some(path.into()), flag == "--auto-connect"))
         }
+        _ => Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "用法：easytier-ui [--profile <TOML> | --auto-connect <TOML>]",
+        )),
     }
 }
 
@@ -573,7 +596,7 @@ fn local_data_file(name: &str) -> io::Result<PathBuf> {
 }
 
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
-    let profile = profile_argument()?;
+    let (profile, auto_connect) = profile_argument()?;
     let mut core = env::current_exe()?;
     let bundled_profile = if profile.is_none() { bundled_profile(&core)? } else { None };
     let config = easytier_ui::classroom::api::CONFIG_FILE;
@@ -605,7 +628,11 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             };
             let login = local_data_file("login").and_then(Login::open);
             let startup = local_data_file("startup").and_then(Startup::open);
-            Ok(Box::new(Desktop::new(app, login, profile, classroom_config, startup)))
+            let mut desktop = Desktop::new(app, login, profile, classroom_config, startup);
+            if auto_connect {
+                desktop.load_network(true);
+            }
+            Ok(Box::new(desktop))
         }),
     )
     .map_err(|err| io::Error::other(err.to_string()))?;

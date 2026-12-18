@@ -111,6 +111,36 @@ fn connection_page_distinguishes_input_from_profile_details_and_keeps_connect_in
 
 #[cfg(target_os = "macos")]
 #[test]
+fn login_connects_without_unlocking_or_reconnecting_on_unlock() {
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("my network.toml");
+    fs::write(&profile, "[network_identity]\nnetwork_name = 'login'\n").unwrap();
+    fake_core(dir.path());
+    let mut desktop = desktop_with_record(&dir.path().join("login"), &profile);
+    desktop.load_network(true);
+    assert!(!desktop.admin_unlocked);
+    assert!(matches!(desktop.page, Page::Classroom));
+    assert_eq!(desktop.app.connection.status(), Status::Checking);
+
+    fs::remove_file(&profile).unwrap();
+    desktop.unlock_admin();
+    assert!(desktop.app.error.is_none());
+    assert_eq!(desktop.app.selected.unwrap().0, profile);
+    assert_eq!(desktop.app.connection.status(), Status::Checking);
+}
+
+#[test]
+fn missing_login_profile_never_falls_back_to_another_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut desktop = desktop_with_record(&dir.path().join("login"), &dir.path().join("gone.toml"));
+    desktop.load_network(true);
+    desktop.unlock_admin();
+    assert!(desktop.app.error.is_some());
+    assert!(desktop.app.selected.is_none());
+    assert_eq!(desktop.app.connection.status(), Status::Stopped);
+}
+
+#[test]
 fn desktop_auto_connects_to_bundled_network_and_stays_on_dashboard() {
     use std::{thread, time::Instant};
 
@@ -202,6 +232,50 @@ fn desktop_auto_connects_to_bundled_network_and_stays_on_dashboard() {
     assert_eq!(desktop.app.connection.status(), Status::Stopped);
     click(&mut desktop, &context, &offline, "连接");
     assert_eq!(desktop.app.connection.status(), Status::Checking);
+}
+
+#[test]
+fn switching_sections_preserves_window_size_and_each_scroll_position() {
+    use egui::{Event, ViewportCommand, ViewportId};
+
+    let dir = tempfile::tempdir().unwrap();
+    let profile = dir.path().join("network.toml");
+    let mut desktop = desktop_with_record(&dir.path().join("login"), &profile);
+    desktop.page = Page::Admin;
+    desktop.admin_unlocked = true;
+    desktop.app.bundled_profile = Some(profile);
+    desktop.app.window.dashboard_height = Some(300.0);
+    let context = egui::Context::default();
+    theme::install(&context);
+    let screen_rect = Some(Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(560.0, 300.0)));
+    let mut frame = |events| {
+        let input = egui::RawInput { screen_rect, events, ..Default::default() };
+        render_ui(&context, input, |ui| desktop.show(ui))
+    };
+    let bounds = |output: &FullOutput, label| text_bounds(output, label).unwrap().0;
+    let switch = |output: &FullOutput, label| click_events(bounds(output, label).center());
+    let admin = frame(vec![]);
+    let classroom = frame(switch(&admin, "上课"));
+    frame(vec![
+        Event::PointerMoved(egui::pos2(250.0, 170.0)),
+        Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -24.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: egui::Modifiers::NONE,
+        },
+    ]);
+    let scrolled = frame(vec![]);
+    assert!(bounds(&scrolled, "加入课堂").top() < bounds(&classroom, "加入课堂").top());
+    let back = frame(switch(&scrolled, "管理员"));
+    assert_eq!(bounds(&back, "组网名称"), bounds(&admin, "组网名称"));
+    for output in [classroom, back] {
+        assert!(!output.viewport_output[&ViewportId::ROOT].commands.iter().any(|cmd| matches!(
+            cmd,
+            ViewportCommand::InnerSize(_) | ViewportCommand::MinInnerSize(_)
+        )));
+    }
 }
 
 #[test]
@@ -304,7 +378,11 @@ fn settings_choose_the_next_start_page_without_bypassing_admin_login() {
     type_password(&mut desktop, &context, &login, "再输入一次", "1234");
     click(&mut desktop, &context, &login, "设置并登录");
     let overview = open_settings(&mut desktop, &context);
-    assert_settings_layout(&context, &overview, &["启动页面", "上课页", "管理员页"]);
+    assert_settings_layout(
+        &context,
+        &overview,
+        &["启动页面", "上课页", "管理员页", "开机自启并连接组网"],
+    );
     click(&mut desktop, &context, &overview, "管理员页");
     assert!(matches!(desktop.page, Page::Admin));
 
@@ -1489,14 +1567,22 @@ fn punch_alert_shows_details_and_retry_only_when_there_is_an_error() {
 
 #[cfg(target_os = "macos")]
 #[test]
-fn system_chinese_font_renders_without_owning_the_font_bytes() {
+fn retina_text_uses_system_fonts_and_shares_chinese_font_bytes() {
     let context = egui::Context::default();
     theme::install(&context);
-    render_ui(&context, egui::RawInput::default(), |ui| {
+    let mut input = egui::RawInput::default();
+    input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+    let sample = "连接　香港　網路 IPv4 8.3 kB/s";
+    render_ui(&context, input, |ui| {
+        ui.label(egui::RichText::new(sample).size(12.0));
+        assert!(!ui.visuals().text_options.font_hinting);
         ui.ctx().fonts_mut(|fonts| {
-            let data = &fonts.definitions().font_data["system-cjk"];
+            let definitions = fonts.definitions();
+            let family = &definitions.families[&egui::FontFamily::Proportional];
+            assert_eq!(family[0], "system-ui");
+            let data = &definitions.font_data["system-cjk"];
             assert!(std::ptr::eq(data.bytes(), theme::system_font().unwrap().bytes()));
-            assert!(fonts.has_glyphs(&egui::FontId::proportional(14.0), "连接　香港　網路"));
+            assert!(fonts.has_glyphs(&egui::FontId::proportional(12.0), sample));
         });
     });
 }

@@ -7,7 +7,8 @@ use sort::{
 };
 
 use super::theme;
-use easytier_ui::{Peer, Snapshot, connection::PunchFailure, inspect::PeerRates, remote::Targets};
+use easytier_ui::inspect::{PeerRates, speed};
+use easytier_ui::{Peer, Snapshot, connection::PunchFailure, remote::Targets};
 use eframe::egui::{self, Color32, RichText};
 use std::{collections::BTreeMap, time::SystemTime};
 use time::{OffsetDateTime, UtcOffset};
@@ -109,16 +110,6 @@ fn column_layout(available: f32, detailed: bool) -> Columns {
     // Give longer values some room, but distribute most extra space between all columns.
     let growth = (extra / 3.0).min(capacity);
     Columns { order, growth: growth / capacity, spacing: MIN_SPACING + (extra - growth) / gaps }
-}
-
-fn speed(rate: Option<f64>) -> String {
-    match rate {
-        Some(n) if n >= 1e9 => format!("{:.1} GB/s", n / 1e9),
-        Some(n) if n >= 1e6 => format!("{:.1} MB/s", n / 1e6),
-        Some(n) if n >= 1e3 => format!("{:.1} kB/s", n / 1e3),
-        Some(n) => format!("{n:.0} B/s"),
-        None => "—".into(),
-    }
 }
 
 pub fn transfer_rates(ui: &mut egui::Ui, (up, down): (Option<f64>, Option<f64>)) {

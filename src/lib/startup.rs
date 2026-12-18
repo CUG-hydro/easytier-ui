@@ -1,4 +1,7 @@
 //! Per-user desktop preferences. These never grant administrator access.
+#[cfg(any(windows, target_os = "macos"))]
+pub mod autostart;
+
 use std::{
     fs,
     io::{self, Write},

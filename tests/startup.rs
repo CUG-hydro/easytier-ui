@@ -1,5 +1,26 @@
 use super::*;
 
+#[cfg(target_os = "macos")]
+#[test]
+fn login_agent_round_trips_the_selected_path() {
+    use std::process::Command;
+
+    let home = tempfile::tempdir().unwrap();
+    let plist = home.path().join("login.plist");
+    let exe = Path::new("/Applications/EasyTier UI.app/Contents/MacOS/easytier-ui");
+    let profile = home.path().join("组网 A & B.toml");
+    autostart::write_agent(&plist, exe, Some(&profile)).unwrap();
+    let output = Command::new("plutil")
+        .args(["-extract", "ProgramArguments.2", "raw", "-n"])
+        .arg(&plist)
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    assert_eq!(output.stdout, profile.as_os_str().as_encoded_bytes());
+    autostart::write_agent(&plist, exe, None).unwrap();
+    assert!(!plist.exists());
+}
+
 #[test]
 fn startup_defaults_to_classroom_and_persists_both_pages() {
     let dir = tempfile::tempdir().unwrap();

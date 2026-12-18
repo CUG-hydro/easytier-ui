@@ -7,7 +7,7 @@ use easytier_ui::{
     startup::{self, Startup},
 };
 use eframe::egui::{self, Color32, RichText};
-use std::io;
+use std::{io, path::Path};
 use zeroize::Zeroizing;
 
 #[derive(Default)]
@@ -15,6 +15,7 @@ pub(super) struct Panel {
     page: Page,
     rustdesk: RustDesk,
     startup_error: Option<String>,
+    autostart: bool,
 }
 
 #[derive(Default)]
@@ -31,6 +32,10 @@ impl Panel {
     pub(super) fn button(&mut self, ui: &mut egui::Ui) {
         if ui.button("设置").clicked() {
             self.rustdesk.detect();
+            match startup::autostart::enabled() {
+                Ok(enabled) => self.autostart = enabled,
+                Err(err) => self.startup_error = Some(err.to_string()),
+            }
             self.page = Page::Overview;
         }
     }
@@ -40,6 +45,7 @@ impl Panel {
         context: &egui::Context,
         login: &Login,
         startup: &mut io::Result<Startup>,
+        profile: Option<&Path>,
     ) {
         if matches!(self.page, Page::Closed) {
             return;
@@ -62,9 +68,7 @@ impl Panel {
                     .max_height(max_height)
                     .min_scrolled_height(max_height)
                     .show(ui, |ui| match &mut self.page {
-                        Page::Overview => {
-                            overview(ui, &self.rustdesk, startup, &mut self.startup_error)
-                        }
+                        Page::Overview => overview(ui, self, startup, profile),
                         Page::RustDesk => self.rustdesk.show(ui),
                         Page::Change(form) => form.show(ui, login),
                         Page::Saved => saved(ui),
@@ -95,12 +99,13 @@ fn description(ui: &mut egui::Ui, text: &str) {
 
 fn overview(
     ui: &mut egui::Ui,
-    rustdesk: &RustDesk,
+    panel: &mut Panel,
     startup: &mut io::Result<Startup>,
-    startup_error: &mut Option<String>,
+    profile: Option<&Path>,
 ) -> Option<Page> {
     dialog_title(ui, "设置");
     ui.add_space(4.0);
+    let Panel { rustdesk, startup_error, autostart, .. } = panel;
     startup_row(ui, startup, startup_error);
     ui.separator();
     let login = setting_row(ui, "管理员密码", "每次启动仅验证一次", |ui| {
@@ -110,8 +115,38 @@ fn overview(
     let rustdesk = setting_row(ui, "RustDesk 局域网直连", rustdesk.status(), |ui| {
         ui.button("配置直连").clicked().then_some(Page::RustDesk)
     });
-    let close = footer(ui, |ui| ui.button("关闭").clicked().then_some(Page::Closed));
+    let close = footer(ui, |ui| {
+        let close = ui.button("关闭").clicked().then_some(Page::Closed);
+        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+            autostart_toggle(ui, autostart, profile, startup_error);
+        });
+        close
+    });
     login.or(rustdesk).or(close)
+}
+
+fn autostart_toggle(
+    ui: &mut egui::Ui,
+    autostart: &mut bool,
+    profile: Option<&Path>,
+    startup_error: &mut Option<String>,
+) {
+    let mut enabled = *autostart;
+    let toggle = egui::Checkbox::new(&mut enabled, "开机自启并连接组网");
+    if ui
+        .add_enabled(*autostart || profile.is_some(), toggle)
+        .on_hover_text("登录系统后连接开启此选项时选定的组网")
+        .on_disabled_hover_text("请先选择组网配置")
+        .changed()
+    {
+        match startup::autostart::set(profile.filter(|_| enabled)) {
+            Ok(()) => {
+                *autostart = enabled;
+                *startup_error = None;
+            }
+            Err(err) => *startup_error = Some(err.to_string()),
+        }
+    }
 }
 
 fn startup_row(ui: &mut egui::Ui, startup: &mut io::Result<Startup>, error: &mut Option<String>) {

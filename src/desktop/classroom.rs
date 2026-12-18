@@ -116,7 +116,7 @@ impl Panel {
             ui.ctx().request_repaint_after(delay);
         }
         egui::CentralPanel::default().frame(theme::page()).show(ui, |ui| {
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().id_salt("classroom").show(ui, |ui| {
                 ui.add_space(8.0);
                 theme::centered(ui, 840.0, |ui| self.content(ui, connection));
             });

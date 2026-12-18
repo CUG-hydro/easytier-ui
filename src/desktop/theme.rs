@@ -20,6 +20,13 @@ pub const MINT: Color32 = Color32::from_rgb(180, 247, 232);
 
 pub fn install(context: &egui::Context) {
     let mut style = egui::Style { visuals: egui::Visuals::light(), ..Default::default() };
+    #[cfg(target_os = "macos")]
+    {
+        // Preserve the outlines and soften thin strokes at small text sizes.
+        style.visuals.text_options.font_hinting = false;
+        style.visuals.text_options.color_transfer_function =
+            egui::epaint::FontColorTransferFunction::Gamma(0.85);
+    }
     style.visuals.override_text_color = Some(INK);
     style.visuals.selection.stroke = Stroke::new(2.0_f32, BLUE);
     style.visuals.selection.bg_fill = Color32::from_rgb(216, 230, 255);
@@ -222,31 +229,33 @@ pub fn notice(ui: &mut egui::Ui, message: &str) {
 }
 
 fn load_font(context: &egui::Context) {
+    let mut fonts = egui::FontDefinitions::default();
+    let family = fonts.families.entry(egui::FontFamily::Proportional).or_default();
     if let Some(data) = system_font() {
-        let mut fonts = egui::FontDefinitions::default();
-        let name = "system-cjk".to_owned();
-        fonts.font_data.insert(name.clone(), data.into());
-        fonts.families.entry(egui::FontFamily::Proportional).or_default().push(name);
-        context.set_fonts(fonts);
+        fonts.font_data.insert("system-cjk".into(), data.into());
+        family.push("system-cjk".into());
     }
+    #[cfg(target_os = "macos")]
+    if let Some(data) = mac_font("SFNS.ttf") {
+        fonts.font_data.insert("system-ui".into(), data.into());
+        family.insert(0, "system-ui".into());
+    }
+    context.set_fonts(fonts);
 }
 
 #[cfg(target_os = "macos")]
 pub(super) fn system_font() -> Option<egui::FontData> {
-    use memmap2::Mmap;
-    use std::{fs::File, sync::OnceLock};
+    static FONT: std::sync::OnceLock<Option<egui::FontData>> = std::sync::OnceLock::new();
+    FONT.get_or_init(|| mac_font("Hiragino Sans GB.ttc").or_else(|| mac_font("STHeiti Medium.ttc")))
+        .clone()
+}
 
-    static FONT: OnceLock<Option<Mmap>> = OnceLock::new();
-    let mapped = FONT.get_or_init(|| {
-        ["/System/Library/Fonts/STHeiti Medium.ttc", "/System/Library/Fonts/Hiragino Sans GB.ttc"]
-            .into_iter()
-            .find_map(|path| {
-                let file = File::open(path).ok()?;
-                // SAFETY: These files are on the read-only macOS system volume.
-                unsafe { Mmap::map(&file) }.ok()
-            })
-    });
-    mapped.as_deref().map(egui::FontData::from_static)
+#[cfg(target_os = "macos")]
+fn mac_font(name: &str) -> Option<egui::FontData> {
+    let file = std::fs::File::open(Path::new("/System/Library/Fonts").join(name)).ok()?;
+    // SAFETY: These files are on the read-only macOS system volume.
+    let mapped = unsafe { memmap2::Mmap::map(&file) }.ok()?;
+    Some(egui::FontData::from_blob(std::sync::Arc::new(mapped), 0))
 }
 
 #[cfg(windows)]
